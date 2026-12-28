@@ -61,11 +61,15 @@ struct JobsView: View {
                     TableColumn("Actions") { item in
                         HStack(spacing: 6) {
                             if item.pid > 0 {
+                                let available = item.hasLog ?? false
                                 Button("Output") {
                                     startTailing(item)
                                 }
                                 .buttonStyle(.bordered)
-                                .help("Monitor live stdout/stderr for PID \(item.pid)")
+                                .disabled(!available)
+                                .help(available
+                                      ? "Monitor stdout/stderr for PID \(item.pid)"
+                                      : "No captured output for this run")
                             }
                             if item.status == "running" && item.pid > 0 {
                                 Button("Kill") {

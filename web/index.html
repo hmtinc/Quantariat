@@ -124,9 +124,9 @@
       <div class="card"><div class="label">Total Equity</div><div id="kpiEquity" class="value">—</div><div id="kpiModeSub" class="sub">—</div></div>
       <div class="card"><div class="label">Cash Available</div><div id="kpiCash" class="value">—</div><div id="kpiCashPct" class="sub">—</div></div>
       <div class="card"><div class="label">Invested Value</div><div id="kpiInvested" class="value">—</div><div id="kpiInvestedPct" class="sub">—</div></div>
-      <div class="card"><div class="label">Open Positions</div><div id="kpiPositions" class="value">—</div><div class="sub">active holdings</div></div>
-      <div class="card"><div class="label">Universe</div><div id="kpiUniverse" class="value">—</div><div class="sub">tracked tickers</div></div>
-      <div class="card"><div class="label">Trades</div><div id="kpiTrades" class="value">—</div><div class="sub">executed fills</div></div>
+      <div class="card"><div class="label">Total Profit</div><div id="kpiTotalPnl" class="value">—</div><div id="kpiRealizedSub" class="sub">realized net</div></div>
+      <div class="card"><div class="label">Unrealized Profit</div><div id="kpiUnrealized" class="value">—</div><div id="kpiFeesSub" class="sub">open positions</div></div>
+      <div class="card"><div class="label">Open Positions</div><div id="kpiPositions" class="value">—</div><div id="kpiUniverseSub" class="sub">—</div></div>
     </div>
 
     <details class="section" open>
@@ -136,8 +136,8 @@
       </summary>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Ticker</th><th>Broker</th><th>Qty</th><th>Avg Entry</th><th>Est. Value</th><th>Stop</th><th>Target</th></tr></thead>
-          <tbody id="posBody"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
+          <thead><tr><th>Ticker</th><th>Broker</th><th>Qty</th><th>Avg Entry</th><th>Current</th><th>Value ($)</th><th>Unrealized</th><th>Stop</th><th>Target</th></tr></thead>
+          <tbody id="posBody"><tr><td colspan="9" class="empty">Loading…</td></tr></tbody>
         </table>
       </div>
     </details>
@@ -204,10 +204,15 @@
       const equity = Number(portfolio.equity_total || 0);
       const cash = Number(portfolio.cash_available || 0);
       const positions = Array.isArray(portfolio.positions) ? portfolio.positions : [];
-      const posValueSum = positions.reduce((acc, p) => acc + Number(p.qty || 0) * Number(p.avg_entry || 0), 0);
-      const invested = posValueSum > 0 ? posValueSum : Math.max(0, equity - cash);
+      const invested = Number(portfolio.invested_value ?? positions.reduce((acc, p) => acc + Number(p.market_value ?? (Number(p.qty || 0) * Number(p.current_price || p.avg_entry || 0))), 0));
+      const realized = Number(portfolio.realized_pnl || 0);
+      const unrealized = Number(portfolio.unrealized_pnl || 0);
+      const totalPnl = Number(portfolio.total_pnl ?? (realized + unrealized));
+      const fees = Number(portfolio.total_fees || 0);
       const cashPct = equity > 0 ? (cash / equity * 100) : 0;
       const investedPct = equity > 0 ? (invested / equity * 100) : 0;
+      const fmtSigned = v => (v > 0 ? '+' : '') + fmtMoney(v);
+      const pnlColor = v => v > 0 ? 'var(--buy)' : (v < 0 ? 'var(--sell)' : 'var(--fg-strong)');
 
       document.getElementById('modeBadge').textContent = mode;
       document.getElementById('updatedAt').textContent = status.updated_at ? `Updated ${status.updated_at}` : 'Waiting for first snapshot';
@@ -217,25 +222,36 @@
       document.getElementById('kpiCashPct').textContent = `${cashPct.toFixed(1)}% of equity`;
       document.getElementById('kpiInvested').textContent = fmtMoney(invested);
       document.getElementById('kpiInvestedPct').textContent = `${investedPct.toFixed(1)}% allocated`;
+      const totalEl = document.getElementById('kpiTotalPnl');
+      totalEl.textContent = fmtSigned(totalPnl);
+      totalEl.style.color = pnlColor(totalPnl);
+      document.getElementById('kpiRealizedSub').textContent = `realized ${fmtSigned(realized)}`;
+      const unrlEl = document.getElementById('kpiUnrealized');
+      unrlEl.textContent = fmtSigned(unrealized);
+      unrlEl.style.color = pnlColor(unrealized);
+      document.getElementById('kpiFeesSub').textContent = `fees/slip ${fmtMoney(fees)}`;
       document.getElementById('kpiPositions').textContent = positions.length;
-      document.getElementById('kpiUniverse').textContent = status.universe_count ?? 0;
-      document.getElementById('kpiTrades').textContent = status.trades_count ?? trades.length;
+      document.getElementById('kpiUniverseSub').textContent = `${status.universe_count ?? 0} tickers • ${status.trades_count ?? trades.length} trades`;
 
       document.getElementById('posCount').textContent = positions.length;
       document.getElementById('posBody').innerHTML = positions.length
         ? positions.map(p => {
-            const val = Number(p.qty || 0) * Number(p.avg_entry || 0);
+            const cur = Number(p.current_price ?? p.avg_entry ?? 0);
+            const val = Number(p.market_value ?? (Number(p.qty || 0) * cur));
+            const unrl = Number(p.unrealized_pnl ?? (Number(p.qty || 0) * (cur - Number(p.avg_entry || 0))));
             return `<tr>
               <td><strong>${p.ticker}</strong></td>
               <td><span class="badge paper">${p.broker || 'paper'}</span></td>
               <td>${Number(p.qty).toFixed(3)}</td>
               <td>${fmtMoney(p.avg_entry)}</td>
+              <td>${fmtMoney(cur)}</td>
               <td>${fmtMoney(val)}</td>
+              <td style="color:${pnlColor(unrl)};font-weight:600;">${fmtSigned(unrl)}</td>
               <td>${p.stop_price ? fmtMoney(p.stop_price) : '—'}</td>
               <td>${p.target_price ? fmtMoney(p.target_price) : '—'}</td>
             </tr>`;
           }).join('')
-        : '<tr><td colspan="7" class="empty">No open positions.</td></tr>';
+        : '<tr><td colspan="9" class="empty">No open positions.</td></tr>';
 
       document.getElementById('evalCount').textContent = evals.length;
       document.getElementById('evalBody').innerHTML = evals.length

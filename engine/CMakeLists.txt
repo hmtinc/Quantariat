@@ -26,6 +26,7 @@ set(QUANTARIAT_CORE_SOURCES
     src/signal/SignalCombiner.cpp
     src/signal/RiskGuardrails.cpp
     src/broker/PaperBroker.cpp
+    src/broker/PaperTradeExecutor.cpp
     src/daemon/Scheduler.cpp
     src/daemon/ProcessRunner.cpp
     src/daemon/LocalApiServer.cpp

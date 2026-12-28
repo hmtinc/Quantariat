@@ -74,6 +74,12 @@ void testSnapshotAllowlistAndDryRunPublish() {
     CHECK(files.count("trades.json") == 1);
     CHECK(files.count("llm_log.json") == 1);
 
+    auto portfolioJson = quantariat::JsonValue::parse(files.at("portfolio.json"));
+    CHECK(portfolioJson.contains("realized_pnl"));
+    CHECK(portfolioJson.contains("unrealized_pnl"));
+    CHECK(portfolioJson.contains("total_pnl"));
+    CHECK(portfolioJson.contains("invested_value"));
+
     for (const auto& [name, content] : files) {
         CHECK(!quantariat::SnapshotBuilder::containsForbiddenSecretKey(content));
     }

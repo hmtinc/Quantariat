@@ -1,5 +1,6 @@
 #include "publish/SnapshotBuilder.hpp"
 
+#include "backtest/ValidationReport.hpp"
 #include "core/Clock.hpp"
 #include "core/Json.hpp"
 #include "storage/Repositories.hpp"
@@ -51,26 +52,55 @@ std::map<std::string, std::string> SnapshotBuilder::buildAllowlistedJson(SqliteD
         files["status.json"] = j.dump(true);
     }
 
-    // 2. portfolio.json
+    // 2. portfolio.json (with realized & unrealized PnL mark-to-market)
     {
         LedgerRepo lRepo(db);
+        BarRepo bRepo(db);
+        auto trades = lRepo.listRecentTrades(5000);
+        std::reverse(trades.begin(), trades.end());
+        auto val = ValidationReport::compute(trades);
+
+        double totalMarketValue = 0.0;
+        double totalUnrealized = 0.0;
         JsonValue::Array posArr;
         for (const auto& p : lRepo.listOpenPositions()) {
+            double currentPx = p.avgEntry;
+            auto bars = bRepo.getRecent(p.ticker, "1d", 1);
+            if (!bars.empty() && bars.back().c > 0.0) {
+                currentPx = bars.back().c;
+            }
+            double marketVal = p.qty * currentPx;
+            double unrealized = p.qty * (currentPx - p.avgEntry);
+            totalMarketValue += marketVal;
+            totalUnrealized += unrealized;
+
             JsonValue obj;
             obj["ticker"] = p.ticker;
             obj["broker"] = p.broker;
             obj["qty"] = p.qty;
             obj["avg_entry"] = p.avgEntry;
+            obj["current_price"] = currentPx;
+            obj["market_value"] = marketVal;
+            obj["unrealized_pnl"] = unrealized;
             obj["opened_at"] = p.openedAt;
             obj["stop_price"] = p.stopPrice;
             obj["target_price"] = p.targetPrice;
             posArr.push_back(std::move(obj));
         }
+
+        double markToMarketEquity = sum.ledger.cashAvailable + totalMarketValue;
         JsonValue j;
         j["updated_at"] = formatUtcIso8601(now);
         j["active_mode"] = sum.ledger.activeMode;
         j["cash_available"] = sum.ledger.cashAvailable;
-        j["equity_total"] = sum.ledger.equityTotal;
+        j["invested_value"] = totalMarketValue;
+        j["equity_total"] = markToMarketEquity;
+        j["realized_pnl"] = val.netPnl;
+        j["gross_realized_pnl"] = val.grossPnl;
+        j["total_fees"] = val.totalFees;
+        j["unrealized_pnl"] = totalUnrealized;
+        j["total_pnl"] = val.netPnl + totalUnrealized;
+        j["win_rate"] = val.winRate;
         j["positions"] = std::move(posArr);
         files["portfolio.json"] = j.dump(true);
     }

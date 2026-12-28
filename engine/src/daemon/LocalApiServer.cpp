@@ -95,7 +95,9 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
     if (method == "GET" && path == "/jobs") {
         JobRepo repo(db_);
         JsonValue::Array arr;
+        const std::filesystem::path jobsLogDir = std::filesystem::path(cfg_.logsDir()) / "jobs";
         for (const auto& j : repo.listRecent(50)) {
+            const auto logFile = jobsLogDir / (j.jobName + "_" + std::to_string(j.startedAt) + ".log");
             JsonValue obj;
             obj["id"] = j.id;
             obj["job_name"] = j.jobName;
@@ -105,6 +107,7 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
             obj["exit_code"] = j.exitCode;
             obj["status"] = j.status;
             obj["summary"] = j.summary;
+            obj["has_log"] = std::filesystem::exists(logFile);
             arr.push_back(std::move(obj));
         }
         return {200, JsonValue(std::move(arr)).dump(false)};

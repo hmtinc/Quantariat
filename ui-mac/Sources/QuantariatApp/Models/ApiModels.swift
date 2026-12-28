@@ -48,6 +48,7 @@ public struct JobItem: Codable, Identifiable, Equatable, Sendable {
     public let exitCode: Int
     public let status: String
     public let summary: String
+    public let hasLog: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id, pid, status, summary
@@ -55,6 +56,7 @@ public struct JobItem: Codable, Identifiable, Equatable, Sendable {
         case startedAt = "started_at"
         case finishedAt = "finished_at"
         case exitCode = "exit_code"
+        case hasLog = "has_log"
     }
 }
 

@@ -4,6 +4,7 @@
 #include "backtest/ValidationReport.hpp"
 #include "broker/BrokerReconciler.hpp"
 #include "broker/PaperBroker.hpp"
+#include "broker/PaperTradeExecutor.hpp"
 #include "core/Clock.hpp"
 #include "core/Config.hpp"
 #include "core/Logger.hpp"
@@ -340,7 +341,7 @@ int runDaemon(quantariat::Config& cfg,
 
     scheduler.registerJob({"scan-tier1", "scan", {"--tier=1"}, cfg.tier1IntervalSec, true, 0});
     scheduler.registerJob({"scan-tier2", "scan", {"--tier=2"}, cfg.tier2IntervalSec, true, 0});
-    scheduler.registerJob({"llm-gate", "llm-gate", {}, cfg.tier2IntervalSec, false, 0});
+    scheduler.registerJob({"llm-gate", "llm-gate", {}, cfg.tier2IntervalSec, cfg.activeBrokerMode == "paper", 0});
     scheduler.registerJob({"publish", "publish", {}, cfg.publishIntervalSec, cfg.publishEnabled, 0});
 
     std::atomic<bool> paused{false};
@@ -417,9 +418,25 @@ int runDaemon(quantariat::Config& cfg,
     };
 
     auto jobLogFn = [&](int pid) -> std::string {
+        std::string path;
         auto it = pidToLogPath.find(pid);
-        if (it == pidToLogPath.end()) return "";
-        std::ifstream in(it->second);
+        if (it != pidToLogPath.end()) {
+            path = it->second;
+        } else {
+            // Fall back to disk lookup for jobs from previous daemon runs
+            for (const auto& j : jobRepo.listRecent(100)) {
+                if (j.pid == pid) {
+                    auto candidate = std::filesystem::path(cfg.logsDir()) / "jobs" /
+                                     (j.jobName + "_" + std::to_string(j.startedAt) + ".log");
+                    if (std::filesystem::exists(candidate)) {
+                        path = candidate.string();
+                        break;
+                    }
+                }
+            }
+        }
+        if (path.empty()) return "";
+        std::ifstream in(path);
         if (!in.is_open()) return "";
         std::ostringstream oss;
         oss << in.rdbuf();
@@ -533,6 +550,36 @@ int runLlmGate(const quantariat::Config& cfg, quantariat::Logger& logger) {
         std::cout << "  " << p.side << " " << p.ticker
                   << " $" << std::fixed << std::setprecision(2) << p.targetDollars
                   << " — " << p.reason << "\n";
+    }
+
+    // Execute approved proposals & max-hold exits automatically in paper mode.
+    auto ledgerState = lRepo.getState();
+    if (ledgerState.activeMode == "paper") {
+        quantariat::BarRepo bRepo(db);
+        quantariat::PaperBroker paperBroker(lRepo, cfg.paperSlippageBps,
+                                            [&](const std::string& ticker) -> quantariat::Quote {
+                                                auto bars = bRepo.getRecent(ticker, "1d", 1);
+                                                if (bars.empty()) {
+                                                    return {ticker, 0.0, 0.0, 0.0, 0};
+                                                }
+                                                double px = bars.back().c;
+                                                return {ticker, px, px, px, bars.back().t};
+                                            });
+        quantariat::GuardrailConfig gCfg;
+        gCfg.maxPctPerStock = cfg.maxPctPerStock;
+        gCfg.minOrderDollars = cfg.minOrderDollars;
+        gCfg.maxHoldHours = cfg.maxHoldHours;
+        quantariat::RiskGuardrails guardrails(gCfg);
+
+        auto execSummary = quantariat::PaperTradeExecutor::execute(
+            res.proposals, shortlist, lRepo, paperBroker, guardrails, quantariat::nowUnixSeconds());
+        std::cout << "\n=== PAPER EXECUTIONS (buys=" << execSummary.buys
+                  << ", sells=" << execSummary.sells
+                  << ", skipped=" << execSummary.skipped << ") ===\n";
+        for (const auto& line : execSummary.lines) {
+            std::cout << "  " << line << "\n";
+            logger.info("paper-exec", line);
+        }
     }
     return 0;
 }

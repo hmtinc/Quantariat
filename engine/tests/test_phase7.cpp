@@ -1,5 +1,8 @@
 #include "backtest/ValidationReport.hpp"
 #include "broker/BrokerReconciler.hpp"
+#include "broker/PaperBroker.hpp"
+#include "broker/PaperTradeExecutor.hpp"
+#include "signal/RiskGuardrails.hpp"
 #include "storage/Repositories.hpp"
 #include "storage/SqliteDatabase.hpp"
 
@@ -95,10 +98,53 @@ void testBrokerReconcilerAndValidationReport() {
     std::filesystem::remove_all(dir, ec);
 }
 
+void testPaperTradeExecutorEndToEnd() {
+    auto dir = std::filesystem::temp_directory_path() / "quantariat_test_p7_exec";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+
+    quantariat::SqliteDatabase db((dir / "exec.db").string());
+    db.initSchema(5000.0, "paper");
+    quantariat::UniverseRepo uRepo(db);
+    uRepo.upsert({"NVDA", "NASDAQ", quantariat::TickerTier::Hot, 1e10, true, 100});
+    uRepo.upsert({"OLD", "NYSE", quantariat::TickerTier::Hot, 1e9, true, 100});
+
+    quantariat::LedgerRepo lRepo(db);
+    // Open an aged position exceeding 72h max hold
+    lRepo.openPosition({0, "OLD", "paper", 2.0, 100.0, 1000, 90.0, 120.0, "open"});
+
+    quantariat::PaperBroker broker(lRepo, 10.0, [](const std::string& t) {
+        return quantariat::Quote{t, 100.0, 99.9, 100.1, 1000 + 80 * 3600};
+    });
+    quantariat::GuardrailConfig gCfg;
+    gCfg.maxPctPerStock = 0.10;
+    gCfg.minOrderDollars = 250.0;
+    gCfg.maxHoldHours = 72;
+    quantariat::RiskGuardrails guardrails(gCfg);
+
+    quantariat::EvaluationRecord eval;
+    eval.ticker = "NVDA";
+    eval.gkyzVol = 0.02;
+
+    quantariat::OrderProposal buyNvda{"NVDA", "buy", 500.0, "approved", {"agy"}};
+    quantariat::OrderProposal dupNvda{"NVDA", "buy", 500.0, "duplicate", {"agy"}};
+
+    auto summary = quantariat::PaperTradeExecutor::execute(
+        {buyNvda, dupNvda}, {eval}, lRepo, broker, guardrails, 1000 + 80 * 3600);
+    CHECK(summary.sells == 1);   // OLD auto-exited via max_hold
+    CHECK(summary.buys == 1);    // NVDA bought once
+    CHECK(summary.skipped == 1); // duplicate NVDA skipped
+    CHECK(lRepo.listOpenPositions().size() == 1);
+    CHECK(lRepo.listOpenPositions()[0].ticker == "NVDA");
+
+    std::filesystem::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
     runTest("BrokerReconcilerAndValidationReport", testBrokerReconcilerAndValidationReport);
+    runTest("PaperTradeExecutorEndToEnd", testPaperTradeExecutorEndToEnd);
     std::cout << "\nPhase 7 unit test summary: " << gPassed << " passed, " << gFailed << " failed\n";
     return gFailed == 0 ? 0 : 1;
 }
