@@ -133,6 +133,15 @@ public struct DaemonClient: Sendable {
         return try post("/news/test", payload: body)
     }
 
+    public func fetchOptions() throws -> [OptionsSnapshotItem] { try get("/options") }
+
+    public func fetchOptionsConfig() throws -> OptionsConfigSnapshot { try get("/config/options") }
+
+    public func saveOptionsConfig(_ req: OptionsConfigSnapshot) throws -> OptionsConfigSnapshot {
+        let body = try JSONEncoder().encode(req)
+        return try post("/config/options", payload: body)
+    }
+
     public func savePublishConfig(_ req: PublishConfigSnapshot) throws -> PublishConfigSnapshot {
         let body = try JSONEncoder().encode(req)
         return try post("/config/publish", payload: body)

@@ -14,6 +14,7 @@
 #include "daemon/ProcessRunner.hpp"
 #include "daemon/Scheduler.hpp"
 #include "data/NewsSources.hpp"
+#include "data/OptionsSource.hpp"
 #include "data/UniverseManager.hpp"
 #include "data/YahooSource.hpp"
 #include "llm/CliLlmClient.hpp"
@@ -355,6 +356,7 @@ int runDaemon(quantariat::Config& cfg,
     scheduler.registerJob({"llm-gate", "llm-gate", {}, cfg.tier2IntervalSec, cfg.activeBrokerMode == "paper", 0});
     scheduler.registerJob({"publish", "publish", {}, cfg.publishIntervalSec, cfg.publishEnabled, 0});
     scheduler.registerJob({"news-refresh", "news-refresh", {}, cfg.newsIntervalSec, true, 0});
+    scheduler.registerJob({"options-refresh", "options-refresh", {}, cfg.optionsIntervalSec, cfg.optionsEnabled, 0});
 
     std::atomic<bool> paused{false};
     gStopDaemon.store(false);
@@ -384,10 +386,13 @@ int runDaemon(quantariat::Config& cfg,
         return oss.str();
     };
 
-    auto runJobFn = [&](const std::string& jobId) -> bool {
+    auto spawnJob = [&](const std::string& jobId, bool scheduled) -> bool {
         for (const auto& spec : scheduler.jobs()) {
             if (spec.id == jobId) {
                 std::vector<std::string> args = spec.args;
+                if (scheduled && spec.id == "options-refresh") {
+                    args.push_back("--scheduled");
+                }
                 if (!cfg.loadedFrom.empty() && cfg.loadedFrom[0] != '<') {
                     args.push_back("--config");
                     args.push_back(cfg.loadedFrom);
@@ -412,6 +417,10 @@ int runDaemon(quantariat::Config& cfg,
             }
         }
         return false;
+    };
+
+    auto runJobFn = [&](const std::string& jobId) -> bool {
+        return spawnJob(jobId, false);
     };
 
     auto killJobFn = [&](int pid) -> bool {
@@ -486,6 +495,7 @@ int runDaemon(quantariat::Config& cfg,
         if (!paused.load()) {
             // Keep scheduler aligned with runtime UI toggles saved via LocalApiServer.
             scheduler.setEnabled("publish", cfg.publishEnabled);
+            scheduler.setEnabled("options-refresh", cfg.optionsEnabled);
             scheduler.setEnabled("llm-gate", cfg.activeBrokerMode == "paper");
             for (const auto& due : scheduler.dueJobs(quantariat::nowUnixSeconds())) {
                 // Skip automatic spawns if job already running
@@ -494,7 +504,7 @@ int runDaemon(quantariat::Config& cfg,
                     if (ap.jobId == due.id) running = true;
                 }
                 if (!running) {
-                    runJobFn(due.id);
+                    spawnJob(due.id, true);
                 }
             }
         }
@@ -568,6 +578,88 @@ int runNewsRefresh(const quantariat::Config& cfg, quantariat::Logger& logger) {
     std::cout << "quantariat news-refresh: processed " << count
               << " headline(s) for " << tickers.size() << " ticker(s)"
               << (cfg.rssEnabled ? " + RSS feeds" : "") << "\n";
+    return 0;
+}
+
+int runOptionsRefresh(const quantariat::Config& cfg, quantariat::Logger& logger, bool scheduled) {
+    if (!cfg.optionsEnabled && scheduled) {
+        std::cout << "quantariat options-refresh: disabled in config.\n";
+        return 0;
+    }
+    const int64_t nowTs = quantariat::nowUnixSeconds();
+    if (scheduled && cfg.optionsOnlyMarketHours && quantariat::MarketHours::isOffHours(nowTs)) {
+        const std::string msg = "Skipped scheduled options refresh (outside regular US market hours: " +
+                                quantariat::MarketHours::formatEasternTime(nowTs) + ")";
+        std::cout << "quantariat options-refresh: " << msg << "\n";
+        logger.info("options", msg);
+        return 0;
+    }
+
+    quantariat::SqliteDatabase db(cfg.databasePath());
+    db.initSchema(cfg.startingCash, cfg.activeBrokerMode);
+    quantariat::EvalRepo eRepo(db);
+    quantariat::UniverseRepo uRepo(db);
+    quantariat::OptionsRepo oRepo(db);
+
+    const size_t maxTickers = static_cast<size_t>(std::max(1, cfg.optionsMaxTickers));
+    std::vector<std::string> tickers;
+    for (const auto& e : eRepo.listLatestCombined(static_cast<int>(maxTickers * 2))) {
+        if (!quantariat::YahooOptionsSource::isSupportedTicker(e.ticker)) continue;
+        if (std::find(tickers.begin(), tickers.end(), e.ticker) == tickers.end()) {
+            tickers.push_back(e.ticker);
+        }
+        if (tickers.size() >= maxTickers) break;
+    }
+    if (tickers.empty()) {
+        for (const auto& u : uRepo.listAllActive()) {
+            if (!quantariat::YahooOptionsSource::isSupportedTicker(u.ticker)) continue;
+            tickers.push_back(u.ticker);
+            if (tickers.size() >= maxTickers) break;
+        }
+    }
+
+    const std::string cookiePath =
+        (std::filesystem::path(cfg.resolvedDataDir()) / "yahoo_options_cookies.txt").string();
+    quantariat::YahooOptionsSource src(cookiePath);
+
+    int fetched = 0;
+    int skipped = 0;
+    for (size_t i = 0; i < tickers.size(); ++i) {
+        auto snap = src.fetchSummary(tickers[i]);
+        if (src.lastWasRateLimited()) {
+            logger.warn("options", "Yahoo options rate-limited (HTTP 429) on " + tickers[i] +
+                                   "; stopping early after " + std::to_string(fetched) + " ticker(s)");
+            std::cout << "Rate-limited (HTTP 429) on " << tickers[i] << " — stopping early.\n";
+            break;
+        }
+        if (snap.has_value()) {
+            oRepo.insert(*snap);
+            ++fetched;
+            std::cout << "  " << snap->ticker
+                      << " calls=" << snap->callVolume
+                      << " puts=" << snap->putVolume
+                      << " call_oi=" << snap->callOpenInterest
+                      << " put_oi=" << snap->putOpenInterest;
+            if (snap->putCallRatio >= 0.0) {
+                std::cout << " pc=" << std::fixed << std::setprecision(2) << snap->putCallRatio;
+            }
+            if (snap->atmImpliedVol > 0.0) {
+                std::cout << " iv=" << std::fixed << std::setprecision(1) << (snap->atmImpliedVol * 100.0) << "%";
+            }
+            std::cout << "\n";
+        } else {
+            ++skipped;
+        }
+        if (i + 1 < tickers.size()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        }
+    }
+
+    const std::string summary = "Options refresh (" + cfg.optionsProvider + "): saved " +
+                                std::to_string(fetched) + "/" + std::to_string(tickers.size()) +
+                                " US ticker(s) (skipped=" + std::to_string(skipped) + ")";
+    std::cout << "quantariat options-refresh: " << summary << "\n";
+    logger.info("options", summary);
     return 0;
 }
 
@@ -689,6 +781,15 @@ int runLlmGate(const quantariat::Config& cfg, quantariat::Logger& logger) {
         logger.info("llm-gate", msg);
     }
 
+    quantariat::OptionsRepo oRepo(db);
+    std::map<std::string, quantariat::OptionsSnapshot> optionsByTicker;
+    for (const auto& e : shortlist) {
+        auto opt = oRepo.latestForTicker(e.ticker);
+        if (opt.has_value() && (gateNow - opt->snapshotTime) <= 86400) {
+            optionsByTicker[e.ticker] = *opt;
+        }
+    }
+
     quantariat::NewsPromptLimits newsLimits;
     newsLimits.includeGeneralMacro = cfg.includeGeneralMacro;
     newsLimits.maxHeadlinesPerTicker = cfg.maxHeadlinesPerTicker;
@@ -698,7 +799,7 @@ int runLlmGate(const quantariat::Config& cfg, quantariat::Logger& logger) {
     quantariat::LlmGate gate(effectiveMode, effectiveClients, &aRepo);
     auto res = gate.evaluateShortlist(
         shortlist, newsByTicker, lRepo.getState(), lRepo.listOpenPositions(),
-        gateNow, &exchangeByTicker, newsLimits);
+        gateNow, &exchangeByTicker, newsLimits, &optionsByTicker);
     logger.info("llm-gate", "Completed run id=" + std::to_string(res.auditRunId) +
                             " proposals=" + std::to_string(res.proposals.size()));
 
@@ -833,6 +934,10 @@ int main(int argc, char* argv[]) {
         }
         if (args.command == "news-refresh") {
             return runNewsRefresh(cfg, logger);
+        }
+        if (args.command == "options-refresh") {
+            bool scheduled = std::find(args.extras.begin(), args.extras.end(), "--scheduled") != args.extras.end();
+            return runOptionsRefresh(cfg, logger, scheduled);
         }
         if (args.command == "sync-broker") {
             return runSyncBroker(cfg, logger);

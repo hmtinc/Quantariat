@@ -277,6 +277,94 @@ std::vector<Headline> NewsRepo::listAllRecent(int limit) {
     return out;
 }
 
+void OptionsRepo::insert(const OptionsSnapshot& s) {
+    sqlite3* db = db_.rawHandle();
+    const char* sql =
+        "INSERT INTO options_snapshots "
+        "(ticker, provider, snapshot_time, expiry_time, underlying_price, "
+        " call_volume, put_volume, call_oi, put_oi, put_call_ratio, atm_iv) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+    sqlite3_stmt* stmt = nullptr;
+    checkPrepare(db, sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr));
+    sqlite3_bind_text(stmt, 1, s.ticker.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, s.provider.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 3, s.snapshotTime);
+    sqlite3_bind_int64(stmt, 4, s.expiryTime);
+    sqlite3_bind_double(stmt, 5, s.underlyingPrice);
+    sqlite3_bind_int64(stmt, 6, s.callVolume);
+    sqlite3_bind_int64(stmt, 7, s.putVolume);
+    sqlite3_bind_int64(stmt, 8, s.callOpenInterest);
+    sqlite3_bind_int64(stmt, 9, s.putOpenInterest);
+    sqlite3_bind_double(stmt, 10, s.putCallRatio);
+    sqlite3_bind_double(stmt, 11, s.atmImpliedVol);
+    checkStepDone(db, stmt, sqlite3_step(stmt));
+}
+
+std::optional<OptionsSnapshot> OptionsRepo::latestForTicker(const std::string& ticker) {
+    sqlite3* db = db_.rawHandle();
+    const char* sql =
+        "SELECT ticker, provider, snapshot_time, expiry_time, underlying_price, "
+        "       call_volume, put_volume, call_oi, put_oi, put_call_ratio, atm_iv "
+        "FROM options_snapshots WHERE ticker = ? "
+        "ORDER BY snapshot_time DESC, id DESC LIMIT 1;";
+    sqlite3_stmt* stmt = nullptr;
+    checkPrepare(db, sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr));
+    sqlite3_bind_text(stmt, 1, ticker.c_str(), -1, SQLITE_TRANSIENT);
+
+    std::optional<OptionsSnapshot> out;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        OptionsSnapshot s;
+        s.ticker = colText(stmt, 0);
+        s.provider = colText(stmt, 1);
+        s.snapshotTime = sqlite3_column_int64(stmt, 2);
+        s.expiryTime = sqlite3_column_int64(stmt, 3);
+        s.underlyingPrice = sqlite3_column_double(stmt, 4);
+        s.callVolume = sqlite3_column_int64(stmt, 5);
+        s.putVolume = sqlite3_column_int64(stmt, 6);
+        s.callOpenInterest = sqlite3_column_int64(stmt, 7);
+        s.putOpenInterest = sqlite3_column_int64(stmt, 8);
+        s.putCallRatio = sqlite3_column_double(stmt, 9);
+        s.atmImpliedVol = sqlite3_column_double(stmt, 10);
+        out = std::move(s);
+    }
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+std::vector<OptionsSnapshot> OptionsRepo::listLatest(int limit) {
+    sqlite3* db = db_.rawHandle();
+    const char* sql =
+        "SELECT o.ticker, o.provider, o.snapshot_time, o.expiry_time, o.underlying_price, "
+        "       o.call_volume, o.put_volume, o.call_oi, o.put_oi, o.put_call_ratio, o.atm_iv "
+        "FROM options_snapshots o "
+        "INNER JOIN ("
+        "    SELECT ticker, MAX(id) AS max_id FROM options_snapshots GROUP BY ticker"
+        ") latest ON o.id = latest.max_id "
+        "ORDER BY (o.call_volume + o.put_volume) DESC, o.snapshot_time DESC LIMIT ?;";
+    sqlite3_stmt* stmt = nullptr;
+    checkPrepare(db, sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr));
+    sqlite3_bind_int(stmt, 1, limit);
+
+    std::vector<OptionsSnapshot> out;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        OptionsSnapshot s;
+        s.ticker = colText(stmt, 0);
+        s.provider = colText(stmt, 1);
+        s.snapshotTime = sqlite3_column_int64(stmt, 2);
+        s.expiryTime = sqlite3_column_int64(stmt, 3);
+        s.underlyingPrice = sqlite3_column_double(stmt, 4);
+        s.callVolume = sqlite3_column_int64(stmt, 5);
+        s.putVolume = sqlite3_column_int64(stmt, 6);
+        s.callOpenInterest = sqlite3_column_int64(stmt, 7);
+        s.putOpenInterest = sqlite3_column_int64(stmt, 8);
+        s.putCallRatio = sqlite3_column_double(stmt, 9);
+        s.atmImpliedVol = sqlite3_column_double(stmt, 10);
+        out.push_back(std::move(s));
+    }
+    sqlite3_finalize(stmt);
+    return out;
+}
+
 void EvalRepo::insert(const std::string& ticker,
                       int64_t evalTime,
                       const std::string& algoId,

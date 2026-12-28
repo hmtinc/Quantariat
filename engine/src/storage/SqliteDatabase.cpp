@@ -65,6 +65,25 @@ CREATE TABLE IF NOT EXISTS evaluations (
 CREATE INDEX IF NOT EXISTS idx_evaluations_ticker_time
     ON evaluations (ticker, eval_time DESC);
 
+CREATE TABLE IF NOT EXISTS options_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticker TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    snapshot_time INTEGER NOT NULL,
+    expiry_time INTEGER NOT NULL DEFAULT 0,
+    underlying_price REAL NOT NULL DEFAULT 0.0,
+    call_volume INTEGER NOT NULL DEFAULT 0,
+    put_volume INTEGER NOT NULL DEFAULT 0,
+    call_oi INTEGER NOT NULL DEFAULT 0,
+    put_oi INTEGER NOT NULL DEFAULT 0,
+    put_call_ratio REAL NOT NULL DEFAULT -1.0,
+    atm_iv REAL NOT NULL DEFAULT -1.0,
+    FOREIGN KEY (ticker) REFERENCES universe(ticker) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_options_ticker_time
+    ON options_snapshots (ticker, snapshot_time DESC);
+
 CREATE TABLE IF NOT EXISTS llm_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     run_time INTEGER NOT NULL,

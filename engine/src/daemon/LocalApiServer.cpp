@@ -6,6 +6,7 @@
 #include "core/Clock.hpp"
 #include "core/MarketHours.hpp"
 #include "data/NewsSources.hpp"
+#include "data/OptionsSource.hpp"
 #include "data/UniverseManager.hpp"
 #include "llm/CliLlmClient.hpp"
 #include "storage/Repositories.hpp"
@@ -532,6 +533,82 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
         out["git_repo_path"] = cfg_.gitRepoPath;
         out["publish_subfolder"] = cfg_.publishSubfolder;
         return {200, out.dump(false)};
+    }
+
+    if (method == "GET" && path == "/options") {
+        OptionsRepo repo(db_);
+        JsonValue::Array arr;
+        for (const auto& s : repo.listLatest(50)) {
+            JsonValue obj;
+            obj["ticker"] = s.ticker;
+            obj["provider"] = s.provider;
+            obj["snapshot_time"] = s.snapshotTime;
+            obj["expiry_time"] = s.expiryTime;
+            obj["underlying_price"] = s.underlyingPrice;
+            obj["call_volume"] = s.callVolume;
+            obj["put_volume"] = s.putVolume;
+            obj["call_oi"] = s.callOpenInterest;
+            obj["put_oi"] = s.putOpenInterest;
+            obj["put_call_ratio"] = s.putCallRatio;
+            obj["atm_iv"] = s.atmImpliedVol;
+            arr.push_back(std::move(obj));
+        }
+        return {200, JsonValue(std::move(arr)).dump(false)};
+    }
+
+    if (method == "GET" && path == "/config/options") {
+        JsonValue out;
+        out["enabled"] = cfg_.optionsEnabled;
+        out["provider"] = cfg_.optionsProvider;
+        out["interval_sec"] = cfg_.optionsIntervalSec;
+        out["max_tickers_per_run"] = cfg_.optionsMaxTickers;
+        out["only_during_market_hours"] = cfg_.optionsOnlyMarketHours;
+        return {200, out.dump(false)};
+    }
+
+    if (method == "POST" && path == "/config/options") {
+        try {
+            JsonValue req = JsonValue::parse(body);
+            if (req.contains("enabled")) {
+                cfg_.optionsEnabled = req.at("enabled").asBool(cfg_.optionsEnabled);
+            }
+            if (req.contains("provider") && req.at("provider").isString() &&
+                !req.at("provider").asString().empty()) {
+                cfg_.optionsProvider = req.at("provider").asString();
+            }
+            if (req.contains("interval_sec")) {
+                cfg_.optionsIntervalSec = std::clamp(req.at("interval_sec").asInt(cfg_.optionsIntervalSec), 300, 86400);
+            }
+            if (req.contains("max_tickers_per_run")) {
+                cfg_.optionsMaxTickers = std::clamp(req.at("max_tickers_per_run").asInt(cfg_.optionsMaxTickers), 1, 50);
+            }
+            if (req.contains("only_during_market_hours")) {
+                cfg_.optionsOnlyMarketHours = req.at("only_during_market_hours").asBool(cfg_.optionsOnlyMarketHours);
+            }
+
+            auto overridePath = std::filesystem::path(cfg_.resolvedDataDir()) / "options_config.json";
+            std::error_code ec;
+            std::filesystem::create_directories(overridePath.parent_path(), ec);
+            JsonValue saved;
+            saved["enabled"] = cfg_.optionsEnabled;
+            saved["provider"] = cfg_.optionsProvider;
+            saved["interval_sec"] = cfg_.optionsIntervalSec;
+            saved["max_tickers_per_run"] = cfg_.optionsMaxTickers;
+            saved["only_during_market_hours"] = cfg_.optionsOnlyMarketHours;
+            std::ofstream outFile(overridePath, std::ios::trunc);
+            if (outFile.is_open()) {
+                outFile << saved.dump(true) << "\n";
+            }
+
+            logger_.info("options-config", "Updated options config enabled=" +
+                                           std::string(cfg_.optionsEnabled ? "true" : "false") +
+                                           " provider=" + cfg_.optionsProvider);
+            saved["ok"] = true;
+            return {200, saved.dump(false)};
+        } catch (const std::exception& ex) {
+            return {400, std::string("{\"ok\":false,\"error\":\"") +
+                             JsonValue::escapeString(ex.what()) + "\"}"};
+        }
     }
 
     if (method == "GET" && path == "/config/news") {

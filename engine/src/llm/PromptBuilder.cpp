@@ -37,7 +37,8 @@ std::string PromptBuilder::buildShortlistPrompt(
     const std::vector<PositionRecord>& openPositions,
     int64_t nowUnix,
     const std::map<std::string, std::string>* exchangeByTicker,
-    const NewsPromptLimits& newsLimits) {
+    const NewsPromptLimits& newsLimits,
+    const std::map<std::string, OptionsSnapshot>* optionsByTicker) {
     std::ostringstream oss;
     oss << std::fixed;
     if (nowUnix > 0) {
@@ -75,6 +76,26 @@ std::string PromptBuilder::buildShortlistPrompt(
             auto ms = MarketHours::status(e.ticker, ex, nowUnix);
             sessionTag = " | session=" + ms.exchange + ":" + ms.sessionLabel;
         }
+        std::string optTag;
+        if (optionsByTicker) {
+            auto oit = optionsByTicker->find(e.ticker);
+            if (oit != optionsByTicker->end()) {
+                const auto& opt = oit->second;
+                std::ostringstream oBuf;
+                oBuf << std::fixed
+                     << " | opt_calls=" << opt.callVolume
+                     << " opt_puts=" << opt.putVolume;
+                if (opt.putCallRatio >= 0.0) {
+                    oBuf << " pc_ratio=" << std::setprecision(2) << opt.putCallRatio;
+                }
+                oBuf << " call_oi=" << opt.callOpenInterest
+                     << " put_oi=" << opt.putOpenInterest;
+                if (opt.atmImpliedVol > 0.0) {
+                    oBuf << " atm_iv=" << std::setprecision(1) << (opt.atmImpliedVol * 100.0) << "%";
+                }
+                optTag = oBuf.str();
+            }
+        }
         oss << "- " << e.ticker
             << sessionTag
             << " | score=" << std::setprecision(1) << e.score
@@ -84,6 +105,7 @@ std::string PromptBuilder::buildShortlistPrompt(
             << " | ou_half_life=" << std::setprecision(1) << e.ouHalfLife
             << " | amihud_shock=" << std::setprecision(2) << e.amihudShock
             << " | perm_entropy=" << std::setprecision(3) << e.permEntropy
+            << optTag
             << " | note=" << e.note << "\n";
     }
 

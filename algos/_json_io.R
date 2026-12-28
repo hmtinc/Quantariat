@@ -138,31 +138,146 @@ q_write_results <- function(results) {
   cat(q_to_json(results), "\n", sep = "")
 }
 
+q_safe_num <- function(x, fallback = 0) {
+  v <- suppressWarnings(as.numeric(x))
+  if (length(v) != 1L || !is.finite(v)) return(fallback)
+  v
+}
+
+q_sanitize_diagnostics <- function(diag) {
+  if (is.null(diag) || !is.list(diag) || length(diag) == 0L) return(list())
+  out <- list()
+  nms <- names(diag)
+  for (i in seq_along(diag)) {
+    k <- if (!is.null(nms) && nzchar(nms[[i]])) nms[[i]] else paste0("d", i)
+    out[[k]] <- q_safe_num(diag[[i]], 0)
+  }
+  out
+}
+
+q_sanitize_result <- function(ticker, res) {
+  score <- max(-100, min(100, q_safe_num(res$score, 0)))
+  conf <- max(0, min(1, q_safe_num(res$confidence, 0.1)))
+  side <- as.character(if (is.null(res$side) || length(res$side) == 0L) "hold" else res$side[[1]])
+  if (!(side %in% c("long", "short", "hold"))) side <- "hold"
+  stop_px <- q_safe_num(res$stop, 0)
+  target_px <- q_safe_num(res$target, 0)
+  note <- as.character(if (is.null(res$note) || length(res$note) == 0L) "" else res$note[[1]])
+  list(
+    ticker = as.character(ticker),
+    score = round(score, 2),
+    confidence = round(conf, 3),
+    side = side,
+    stop = round(stop_px, 4),
+    target = round(target_px, 4),
+    diagnostics = q_sanitize_diagnostics(res$diagnostics),
+    note = note
+  )
+}
+
+q_parse_candles_df <- function(candles) {
+  if (is.null(candles) || !is.list(candles)) {
+    return(data.frame(t = numeric(0), o = numeric(0), h = numeric(0),
+                      l = numeric(0), c = numeric(0), v = numeric(0)))
+  }
+  c_num <- function(field) {
+    raw <- candles[[field]]
+    if (is.null(raw) || length(raw) == 0L) return(numeric(0))
+    as.numeric(unlist(raw))
+  }
+  t_v <- c_num("t")
+  o_v <- c_num("o")
+  h_v <- c_num("h")
+  l_v <- c_num("l")
+  c_v <- c_num("c")
+  v_v <- c_num("v")
+  n <- min(length(t_v), length(o_v), length(h_v), length(l_v), length(c_v), length(v_v))
+  if (n <= 0L) {
+    return(data.frame(t = numeric(0), o = numeric(0), h = numeric(0),
+                      l = numeric(0), c = numeric(0), v = numeric(0)))
+  }
+  data.frame(
+    t = t_v[seq_len(n)],
+    o = o_v[seq_len(n)],
+    h = h_v[seq_len(n)],
+    l = l_v[seq_len(n)],
+    c = c_v[seq_len(n)],
+    v = v_v[seq_len(n)]
+  )
+}
+
+q_atr <- function(bars, period = 14L) {
+  n <- nrow(bars)
+  if (n < 2L) {
+    if (n == 1L) return(max(0, q_safe_num(bars$h[1] - bars$l[1], 0)))
+    return(0)
+  }
+  prev_c <- bars$c[-n]
+  tr <- pmax(
+    bars$h[-1] - bars$l[-1],
+    abs(bars$h[-1] - prev_c),
+    abs(bars$l[-1] - prev_c)
+  )
+  tr[!is.finite(tr)] <- 0
+  k <- min(length(tr), as.integer(period))
+  mean(tail(tr, k))
+}
+
+q_wilder_rsi <- function(closes, period = 14L) {
+  n <- length(closes)
+  p <- as.integer(period)
+  if (n < p + 1L) return(50)
+  deltas <- diff(closes)
+  deltas[!is.finite(deltas)] <- 0
+  gains <- pmax(deltas, 0)
+  losses <- pmax(-deltas, 0)
+  avg_gain <- mean(gains[seq_len(p)])
+  avg_loss <- mean(losses[seq_len(p)])
+  if (length(deltas) > p) {
+    for (i in (p + 1L):length(deltas)) {
+      avg_gain <- (avg_gain * (p - 1) + gains[i]) / p
+      avg_loss <- (avg_loss * (p - 1) + losses[i]) / p
+    }
+  }
+  if (!is.finite(avg_gain) || !is.finite(avg_loss)) return(50)
+  if (avg_loss <= 1e-12 && avg_gain <= 1e-12) return(50)
+  if (avg_loss <= 1e-12) return(100)
+  rs <- avg_gain / avg_loss
+  100 - (100 / (1 + rs))
+}
+
 q_run_algo <- function(score_fn) {
-  # Locate _json_io.R relative to script
   batch <- q_read_batch()
+  if (length(batch) == 0L) {
+    q_write_results(list())
+    return(invisible(NULL))
+  }
   out <- lapply(batch, function(item) {
-    candles <- item$candles
-    c_num <- function(field) as.numeric(unlist(candles[[field]]))
-    df <- data.frame(
-      t = c_num("t"),
-      o = c_num("o"),
-      h = c_num("h"),
-      l = c_num("l"),
-      c = c_num("c"),
-      v = c_num("v")
-    )
+    df <- q_parse_candles_df(item$candles)
     res <- score_fn(item$ticker, item$horizon, df)
+    q_sanitize_result(item$ticker, res)
+  })
+  q_write_results(out)
+}
+
+q_run_batch_algo <- function(batch_fn) {
+  batch <- q_read_batch()
+  if (length(batch) == 0L) {
+    q_write_results(list())
+    return(invisible(NULL))
+  }
+  items <- lapply(batch, function(item) {
     list(
-      ticker = item$ticker,
-      score = max(-100, min(100, as.numeric(res$score))),
-      confidence = max(0, min(1, as.numeric(res$confidence))),
-      side = as.character(res$side),
-      stop = as.numeric(res$stop),
-      target = as.numeric(res$target),
-      diagnostics = if (is.null(res$diagnostics)) list() else res$diagnostics,
-      note = as.character(res$note)
+      ticker = as.character(item$ticker),
+      horizon = as.character(if (is.null(item$horizon)) "1d" else item$horizon),
+      bars = q_parse_candles_df(item$candles)
     )
+  })
+  raw_results <- batch_fn(items)
+  out <- lapply(seq_along(items), function(idx) {
+    r <- if (idx <= length(raw_results)) raw_results[[idx]] else list(score = 0, confidence = 0.1, side = "hold", stop = 0, target = 0, diagnostics = list(), note = "Missing batch result")
+    tk <- if (!is.null(r$ticker) && nzchar(as.character(r$ticker))) r$ticker else items[[idx]]$ticker
+    q_sanitize_result(tk, r)
   })
   q_write_results(out)
 }

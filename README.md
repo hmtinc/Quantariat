@@ -117,6 +117,11 @@ Quantariat pulls **both** per-stock news and general macro headlines, injected i
 3. **Refresh Schedule:**
    - Runs automatically **on daemon startup**, **every hour** (`news_interval_sec = 3600`), right before each **LLM Gate** run, and anytime via **Fetch News Now** (in the **News** tab or the menu bar dropdown).
 
+### Options Flow (`Options` tab)
+- Uses **Yahoo Finance (`v7/finance/options`)** behind an abstract `IOptionsSource` interface (no API key required; swappable to Polygon.io / ThetaData / Databento later).
+- Polls nearest-expiry aggregate **call/put volume**, **open interest**, **put/call ratio**, and **ATM implied volatility** every **30 minutes** (`interval_sec = 1800`) for top shortlisted US tickers during regular US market hours (TSX `.TO` tickers are skipped cleanly).
+- Snapshots under 24 hours old are injected inline into the **LLM Gate** shortlist prompt; trigger on-demand anytime via **Refresh Options Now** in the **Options** tab or menu bar dropdown.
+
 ### LLM Gate (`LLM Gate` tab)
 Uses local CLI agents — **no API keys required**:
 - Choose **1 active CLI provider** at a time: **`agy`** (Google Antigravity CLI) or **`claude`** (Claude Code CLI).
@@ -140,6 +145,8 @@ Uses local CLI agents — **no API keys required**:
   - **Include TSX (`.TO`) tickers**
   - **Block paper trades when exchange is closed** (when off, fills still execute against the latest Yahoo quote with a warning)
 - Deposit, withdraw, or reset paper cash anytime while in `paper` mode.
+
+> **Fractional vs. whole shares:** `PaperBroker` supports fractional shares for flexible sizing on smaller paper accounts. Future live broker adapters (`IBKR` / `Questrade`) must round down to **whole shares** (`floor(dollars / price)`), leave the remainder in cash, and skip orders where `qty < 1`.
 
 ### Auto-Publish Static Web Dashboard (`Publish` tab)
 Quantariat can automatically commit and push a read-only monochrome snapshot (`index.html` + strictly allowlisted JSON files under `data/`) every **20 minutes** (`publish_interval_sec = 1200`).
@@ -166,6 +173,7 @@ Defined in [configs/default.toml](configs/default.toml):
 | `scan-tier1` | Every 5 minutes (`300s`) |
 | `scan-tier2` | Every 1 hour (`3600s`) |
 | `news-refresh` | On startup + every 1 hour (`3600s`) + manual |
+| `options-refresh` | Every 30 minutes (`1800s`, US market hours) + manual |
 | `llm-gate` | Every 1 hour (`3600s`, paper mode) |
 | `publish` | Every 20 minutes (`1200s`, when enabled) |
 

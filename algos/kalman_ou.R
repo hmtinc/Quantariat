@@ -1,6 +1,6 @@
 # @name: Kalman OU Mean Reversion
 # @horizon: 1d
-# @weight: 1.0
+# @weight: 0.75
 # @enabled: true
 #
 # AR(1) / Ornstein-Uhlenbeck half-life & stationarity-gated mean reversion.
@@ -38,9 +38,9 @@ score_stock <- function(ticker, horizon, bars) {
   half_life <- if (is.finite(phi) && phi > 0.01 && phi < 0.999) -log(2) / log(phi) else 999
   z <- (tail(win, 1) - mu) / sd_w
 
-  # Only mean-revert when series is stationary (half-life 1..25 bars)
+  # Only mean-revert when series is stationary (half-life 1..25 bars); keep non-stationary within [-4, +4]
   stationary <- (half_life >= 1 && half_life <= 25)
-  raw <- if (stationary) -z * 42 else -z * 8
+  raw <- if (stationary) -z * 42 else max(-4, min(4, -z * 2))
   score <- max(-100, min(100, raw))
   conf <- if (stationary) min(0.9, 0.45 + 0.45 * exp(-abs(half_life - 6) / 10)) else 0.2
   side <- if (score >= 22) "long" else if (score <= -22) "short" else "hold"

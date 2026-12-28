@@ -20,6 +20,7 @@ set(QUANTARIAT_CORE_SOURCES
     src/storage/Repositories.cpp
     src/data/YahooSource.cpp
     src/data/NewsSources.cpp
+    src/data/OptionsSource.cpp
     src/data/UniverseManager.cpp
     src/algos/RRuntimeCheck.cpp
     src/algos/AlgoRegistry.cpp
@@ -130,6 +131,11 @@ if(BUILD_TESTING)
     target_link_libraries(quantariat_tests_news PRIVATE quantariat_core)
     target_compile_options(quantariat_tests_news PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME news_unit_tests COMMAND quantariat_tests_news)
+
+    add_executable(quantariat_tests_options tests/test_options.cpp)
+    target_link_libraries(quantariat_tests_options PRIVATE quantariat_core)
+    target_compile_options(quantariat_tests_options PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME options_unit_tests COMMAND quantariat_tests_options)
 endif()
 
 install(TARGETS quantariat RUNTIME DESTINATION bin)

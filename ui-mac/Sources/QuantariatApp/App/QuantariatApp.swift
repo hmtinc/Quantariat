@@ -120,6 +120,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         newsItem.target = self
         menu.addItem(newsItem)
 
+        let optionsItem = NSMenuItem(title: "Refresh Options Now", action: #selector(refreshOptionsNow), keyEquivalent: "")
+        optionsItem.target = self
+        menu.addItem(optionsItem)
+
         let publishItem = NSMenuItem(title: "Publish Website Now", action: #selector(publishWebsiteNow), keyEquivalent: "")
         publishItem.target = self
         menu.addItem(publishItem)
@@ -189,6 +193,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc private func fetchNewsNow() {
         Task { @MainActor in
             appState?.triggerJob("news-refresh")
+        }
+    }
+
+    @objc private func refreshOptionsNow() {
+        Task { @MainActor in
+            appState?.triggerJob("options-refresh")
         }
     }
 
@@ -337,10 +347,16 @@ struct MainContentView: View {
                 .padding(.top, 10)
                 .padding(.bottom, 8)
 
-                List(SidebarTab.allCases, selection: $appState.selectedTab) { tab in
-                    Label(tab.rawValue, systemImage: tab.systemImage)
-                        .lineLimit(1)
-                        .tag(tab)
+                List(selection: $appState.selectedTab) {
+                    ForEach(SidebarSection.allCases) { section in
+                        Section(section.rawValue) {
+                            ForEach(section.tabs) { tab in
+                                Label(tab.rawValue, systemImage: tab.systemImage)
+                                    .lineLimit(1)
+                                    .tag(tab)
+                            }
+                        }
+                    }
                 }
                 .listStyle(.sidebar)
             }
@@ -404,6 +420,7 @@ struct MainContentView: View {
                     case .jobs: JobsView(appState: appState)
                     case .algos: AlgosView(appState: appState)
                     case .news: NewsView(appState: appState)
+                    case .options: OptionsView(appState: appState)
                     case .llmGate: LlmGateView(appState: appState)
                     case .brokerRisk: BrokerRiskView(appState: appState)
                     case .publish: PublishView(appState: appState)

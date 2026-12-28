@@ -77,6 +77,13 @@ struct Config {
     int maxMarketHeadlines = 5;
     int newsCharBudget = 6000;
 
+    // [options]
+    bool optionsEnabled = true;
+    std::string optionsProvider = "yahoo";
+    int optionsIntervalSec = 1800;
+    int optionsMaxTickers = 15;
+    bool optionsOnlyMarketHours = true;
+
     // Resolved runtime metadata
     std::string loadedFrom;
 

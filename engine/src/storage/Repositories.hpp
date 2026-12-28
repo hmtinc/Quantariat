@@ -2,6 +2,7 @@
 
 #include "core/Types.hpp"
 #include "data/MarketData.hpp"
+#include "data/OptionsSource.hpp"
 #include "storage/SqliteDatabase.hpp"
 
 #include <cstdint>
@@ -83,6 +84,17 @@ public:
     std::vector<Headline> listRecent(const std::string& ticker, int limit = 20);
     std::vector<Headline> listRecentStocks(int limit = 100);
     std::vector<Headline> listAllRecent(int limit = 100);
+
+private:
+    SqliteDatabase& db_;
+};
+
+class OptionsRepo {
+public:
+    explicit OptionsRepo(SqliteDatabase& db) : db_(db) {}
+    void insert(const OptionsSnapshot& snap);
+    std::optional<OptionsSnapshot> latestForTicker(const std::string& ticker);
+    std::vector<OptionsSnapshot> listLatest(int limit = 50);
 
 private:
     SqliteDatabase& db_;

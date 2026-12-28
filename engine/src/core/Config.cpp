@@ -136,6 +136,12 @@ void applyKeyValue(Config& cfg,
         else if (key == "max_headlines_per_ticker") cfg.maxHeadlinesPerTicker = std::stoi(val);
         else if (key == "max_market_headlines") cfg.maxMarketHeadlines = std::stoi(val);
         else if (key == "news_char_budget") cfg.newsCharBudget = std::stoi(val);
+    } else if (section == "options") {
+        if (key == "enabled") cfg.optionsEnabled = parseBool(val);
+        else if (key == "provider") cfg.optionsProvider = unquote(val);
+        else if (key == "interval_sec") cfg.optionsIntervalSec = std::stoi(val);
+        else if (key == "max_tickers_per_run") cfg.optionsMaxTickers = std::stoi(val);
+        else if (key == "only_during_market_hours") cfg.optionsOnlyMarketHours = parseBool(val);
     }
 }
 
@@ -290,6 +296,14 @@ Config Config::loadFromFile(const std::string& path) {
         if (j.contains("max_headlines_per_ticker")) cfg.maxHeadlinesPerTicker = j.at("max_headlines_per_ticker").asInt(cfg.maxHeadlinesPerTicker);
         if (j.contains("max_market_headlines")) cfg.maxMarketHeadlines = j.at("max_market_headlines").asInt(cfg.maxMarketHeadlines);
         if (j.contains("news_char_budget")) cfg.newsCharBudget = j.at("news_char_budget").asInt(cfg.newsCharBudget);
+    });
+
+    loadOverride("options_config.json", [&](const JsonValue& j) {
+        if (j.contains("enabled")) cfg.optionsEnabled = j.at("enabled").asBool(cfg.optionsEnabled);
+        if (j.contains("provider")) cfg.optionsProvider = j.at("provider").asString();
+        if (j.contains("interval_sec")) cfg.optionsIntervalSec = j.at("interval_sec").asInt(cfg.optionsIntervalSec);
+        if (j.contains("max_tickers_per_run")) cfg.optionsMaxTickers = j.at("max_tickers_per_run").asInt(cfg.optionsMaxTickers);
+        if (j.contains("only_during_market_hours")) cfg.optionsOnlyMarketHours = j.at("only_during_market_hours").asBool(cfg.optionsOnlyMarketHours);
     });
 
     return cfg;

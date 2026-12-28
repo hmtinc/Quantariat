@@ -28,8 +28,9 @@ score_stock <- function(ticker, horizon, bars) {
   med <- median(tail(illiq, 21)[1:20])
   shock <- if (is.finite(med) && med > 0) cur / med else 1.0
 
-  # Negative score when illiquidity spikes sharply (warns combiner / LLM gate)
-  raw <- if (shock >= 3.0) -min(90, (shock - 1.0) * 20) else if (shock < 1.0) 10 else 0
+  # Negative score when illiquidity spikes sharply (warns combiner / LLM gate);
+  # keep normal liquid days inside neutral [-4, +4] band so it doesn't cast a bull vote.
+  raw <- if (shock >= 3.0) -min(90, (shock - 1.0) * 20) else if (shock < 1.0) 3 else 0
   lc <- tail(bars$c, 1)
 
   list(

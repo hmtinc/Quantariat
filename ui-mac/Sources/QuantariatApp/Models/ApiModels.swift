@@ -374,3 +374,46 @@ public struct RssTestResponse: Codable, Equatable, Sendable {
         case sampleTitles = "sample_titles"
     }
 }
+
+public struct OptionsSnapshotItem: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { "\(ticker)-\(snapshotTime)" }
+    public let ticker: String
+    public let provider: String
+    public let snapshotTime: Int64
+    public let expiryTime: Int64
+    public let underlyingPrice: Double
+    public let callVolume: Int64
+    public let putVolume: Int64
+    public let callOi: Int64
+    public let putOi: Int64
+    public let putCallRatio: Double
+    public let atmIv: Double
+
+    enum CodingKeys: String, CodingKey {
+        case ticker, provider
+        case snapshotTime = "snapshot_time"
+        case expiryTime = "expiry_time"
+        case underlyingPrice = "underlying_price"
+        case callVolume = "call_volume"
+        case putVolume = "put_volume"
+        case callOi = "call_oi"
+        case putOi = "put_oi"
+        case putCallRatio = "put_call_ratio"
+        case atmIv = "atm_iv"
+    }
+}
+
+public struct OptionsConfigSnapshot: Codable, Equatable, Sendable {
+    public var enabled: Bool
+    public var provider: String
+    public var intervalSec: Int
+    public var maxTickersPerRun: Int
+    public var onlyDuringMarketHours: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, provider
+        case intervalSec = "interval_sec"
+        case maxTickersPerRun = "max_tickers_per_run"
+        case onlyDuringMarketHours = "only_during_market_hours"
+    }
+}

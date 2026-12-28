@@ -169,6 +169,29 @@ final class QuantariatAppTests: XCTestCase {
         XCTAssertEqual(items[0].source, "rss")
     }
 
+    func testDecodeOptionsAndSidebarSections() throws {
+        let cfgJson = """
+        {"enabled":true,"provider":"yahoo","interval_sec":1800,"max_tickers_per_run":15,"only_during_market_hours":true}
+        """.data(using: .utf8)!
+        let cfg = try JSONDecoder().decode(OptionsConfigSnapshot.self, from: cfgJson)
+        XCTAssertTrue(cfg.enabled)
+        XCTAssertEqual(cfg.provider, "yahoo")
+        XCTAssertEqual(cfg.intervalSec, 1800)
+
+        let snapJson = """
+        [{"ticker":"NVDA","provider":"yahoo","snapshot_time":1798400000,"expiry_time":1799000000,"underlying_price":135.0,"call_volume":42100,"put_volume":19800,"call_oi":120500,"put_oi":88400,"put_call_ratio":0.47,"atm_iv":0.382}]
+        """.data(using: .utf8)!
+        let snaps = try JSONDecoder().decode([OptionsSnapshotItem].self, from: snapJson)
+        XCTAssertEqual(snaps.count, 1)
+        XCTAssertEqual(snaps[0].callVolume, 42100)
+        XCTAssertEqual(snaps[0].putCallRatio, 0.47, accuracy: 1e-6)
+
+        // Every SidebarTab must appear in exactly one SidebarSection.
+        let grouped = SidebarSection.allCases.flatMap(\.tabs)
+        XCTAssertEqual(grouped.count, SidebarTab.allCases.count)
+        XCTAssertEqual(Set(grouped), Set(SidebarTab.allCases))
+    }
+
     func testDaemonManagerBinaryResolution() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("quantariat_dm_\(UUID().uuidString)")
         let helpers = tmp.appendingPathComponent("Contents/Helpers")

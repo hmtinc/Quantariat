@@ -39,7 +39,8 @@ public:
         const std::vector<PositionRecord>& openPositions,
         int64_t nowUnix = 0,
         const std::map<std::string, std::string>* exchangeByTicker = nullptr,
-        const NewsPromptLimits& newsLimits = NewsPromptLimits{});
+        const NewsPromptLimits& newsLimits = NewsPromptLimits{},
+        const std::map<std::string, OptionsSnapshot>* optionsByTicker = nullptr);
 
     static std::string extractJsonPayload(const std::string& rawText);
     static std::vector<LlmDecision> parseDecisions(const std::string& rawText);

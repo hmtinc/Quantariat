@@ -30,9 +30,18 @@ score_stock <- function(ticker, horizon, bars) {
                 note = "Insufficient bars (<25) for perm_entropy"))
   }
 
-  pe <- perm_entropy_m3(tail(bars$c, min(n, 40)))
+  win_c <- tail(bars$c, min(n, 40))
   lc <- tail(bars$c, 1)
-  mom <- (lc - bars$c[n - 5]) / bars$c[n - 5]
+  sd_c <- sd(win_c)
+  if (!is.finite(sd_c) || sd_c < 1e-6) {
+    return(list(score = 0, confidence = 0.1, side = "hold",
+                stop = round(lc * 0.95, 4), target = round(lc * 1.05, 4),
+                diagnostics = list(perm_entropy = 1.0),
+                note = "Flat series (sd ~ 0)"))
+  }
+
+  pe <- perm_entropy_m3(win_c)
+  mom <- (lc - bars$c[n - 5]) / max(bars$c[n - 5], 1e-6)
   dir <- if (mom >= 0) 1 else -1
 
   # Low entropy (<0.80) hints at non-random structure; near 1.0 is pure chop

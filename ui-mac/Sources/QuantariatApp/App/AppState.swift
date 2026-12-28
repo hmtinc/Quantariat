@@ -1,12 +1,33 @@
 import Foundation
 import Observation
 
+public enum SidebarSection: String, CaseIterable, Identifiable {
+    case dashboard = "Dashboard"
+    case marketData = "Market Data"
+    case strategy = "Strategy & Decisions"
+    case execution = "Execution & Output"
+    case system = "System"
+
+    public var id: String { rawValue }
+
+    public var tabs: [SidebarTab] {
+        switch self {
+        case .dashboard: return [.overview, .jobs]
+        case .marketData: return [.universe, .news, .options]
+        case .strategy: return [.algos, .llmGate]
+        case .execution: return [.brokerRisk, .publish]
+        case .system: return [.logs]
+        }
+    }
+}
+
 public enum SidebarTab: String, CaseIterable, Identifiable {
     case overview = "Overview"
-    case universe = "Universe"
     case jobs = "Jobs & Tasks"
-    case algos = "Algorithms (R)"
+    case universe = "Universe"
     case news = "News"
+    case options = "Options"
+    case algos = "Algorithms (R)"
     case llmGate = "LLM Gate"
     case brokerRisk = "Broker & Risk"
     case publish = "Publish"
@@ -17,10 +38,11 @@ public enum SidebarTab: String, CaseIterable, Identifiable {
     public var systemImage: String {
         switch self {
         case .overview: return "gauge.with.dots.needle.bottom.50percent"
-        case .universe: return "list.bullet.rectangle"
         case .jobs: return "clock.arrow.2.circlepath"
-        case .algos: return "function"
+        case .universe: return "list.bullet.rectangle"
         case .news: return "newspaper"
+        case .options: return "chart.bar.xaxis"
+        case .algos: return "function"
         case .llmGate: return "terminal.fill"
         case .brokerRisk: return "shield.checkered"
         case .publish: return "globe"
@@ -46,6 +68,8 @@ public final class AppState {
     public var publishConfig: PublishConfigSnapshot?
     public var newsConfig: NewsConfigSnapshot?
     public var newsHeadlines: [NewsHeadlineItem] = []
+    public var optionsConfig: OptionsConfigSnapshot?
+    public var optionsSnapshots: [OptionsSnapshotItem] = []
     public var secretsStatus: SecretsStatusResponse?
     public var logs: [String] = []
     public var feedbackMessage: String?
@@ -74,6 +98,8 @@ public final class AppState {
                 let pc = try c.fetchPublishConfig()
                 let nc = try c.fetchNewsConfig()
                 let nh = try c.fetchNews()
+                let oc = try? c.fetchOptionsConfig()
+                let os = (try? c.fetchOptions()) ?? []
                 let ss = try c.fetchSecretsStatus()
                 let lo = try c.fetchLogs()
                 await MainActor.run {
@@ -89,6 +115,8 @@ public final class AppState {
                     self.publishConfig = pc
                     self.newsConfig = nc
                     self.newsHeadlines = nh
+                    if let oc { self.optionsConfig = oc }
+                    self.optionsSnapshots = os
                     self.secretsStatus = ss
                     self.logs = lo
                     self.isConnected = true
@@ -252,6 +280,16 @@ public final class AppState {
         do {
             newsConfig = try client.saveNewsConfig(req)
             feedbackMessage = "Saved news source settings"
+            lastError = nil
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func saveOptionsConfig(_ req: OptionsConfigSnapshot) {
+        do {
+            optionsConfig = try client.saveOptionsConfig(req)
+            feedbackMessage = "Saved options polling settings"
             lastError = nil
         } catch {
             lastError = error.localizedDescription
