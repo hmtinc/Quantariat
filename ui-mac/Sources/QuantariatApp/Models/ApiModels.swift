@@ -1,0 +1,251 @@
+import Foundation
+
+public struct DaemonStatus: Codable, Equatable, Sendable {
+    public let running: Bool
+    public let paused: Bool
+    public let brokerMode: String
+    public let cashAvailable: Double
+    public let equityTotal: Double
+    public let universeCount: Int
+    public let barCount: Int
+    public let evaluationCount: Int
+    public let openPositions: Int
+    public let tradesCount: Int
+    public let rscriptOk: Bool
+    public let rscriptVersion: String
+    public let maxPctPerStock: Double
+    public let minOrderDollars: Double
+    public let maxHoldHours: Int
+    public let llmMode: String
+    public let primaryProvider: String
+
+    enum CodingKeys: String, CodingKey {
+        case running, paused
+        case brokerMode = "broker_mode"
+        case cashAvailable = "cash_available"
+        case equityTotal = "equity_total"
+        case universeCount = "universe_count"
+        case barCount = "bar_count"
+        case evaluationCount = "evaluation_count"
+        case openPositions = "open_positions"
+        case tradesCount = "trades_count"
+        case rscriptOk = "rscript_ok"
+        case rscriptVersion = "rscript_version"
+        case maxPctPerStock = "max_pct_per_stock"
+        case minOrderDollars = "min_order_dollars"
+        case maxHoldHours = "max_hold_hours"
+        case llmMode = "llm_mode"
+        case primaryProvider = "primary_provider"
+    }
+}
+
+public struct JobItem: Codable, Identifiable, Equatable, Sendable {
+    public let id: Int64
+    public let jobName: String
+    public let pid: Int
+    public let startedAt: Int64
+    public let finishedAt: Int64
+    public let exitCode: Int
+    public let status: String
+    public let summary: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, pid, status, summary
+        case jobName = "job_name"
+        case startedAt = "started_at"
+        case finishedAt = "finished_at"
+        case exitCode = "exit_code"
+    }
+}
+
+public struct AlgoItem: Codable, Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let path: String?
+    public let horizon: String
+    public let weight: Double
+    public let enabled: Bool
+}
+
+public struct ShortlistItem: Codable, Identifiable, Equatable, Sendable {
+    public var id: String { "\(ticker)-\(evalTime)" }
+    public let ticker: String
+    public let evalTime: Int64
+    public let score: Double
+    public let confidence: Double
+    public let verdict: String
+    public let consensusPct: Double
+    public let gkyzVol: Double
+    public let ouHalfLife: Double
+    public let amihudShock: Double
+    public let permEntropy: Double
+    public let note: String
+
+    enum CodingKeys: String, CodingKey {
+        case ticker, score, confidence, verdict, note
+        case evalTime = "eval_time"
+        case consensusPct = "consensus_pct"
+        case gkyzVol = "gkyz_vol"
+        case ouHalfLife = "ou_half_life"
+        case amihudShock = "amihud_shock"
+        case permEntropy = "perm_entropy"
+    }
+}
+
+public struct PositionItem: Codable, Identifiable, Equatable, Sendable {
+    public let id: Int64
+    public let ticker: String
+    public let broker: String
+    public let qty: Double
+    public let avgEntry: Double
+    public let openedAt: Int64
+    public let stopPrice: Double
+    public let targetPrice: Double
+
+    enum CodingKeys: String, CodingKey {
+        case id, ticker, broker, qty
+        case avgEntry = "avg_entry"
+        case openedAt = "opened_at"
+        case stopPrice = "stop_price"
+        case targetPrice = "target_price"
+    }
+}
+
+public struct TradeItem: Codable, Identifiable, Equatable, Sendable {
+    public var id: String { "\(t)-\(ticker)-\(side)-\(qty)" }
+    public let t: Int64
+    public let ticker: String
+    public let side: String
+    public let broker: String
+    public let qty: Double
+    public let price: Double
+    public let fee: Double
+    public let isPaper: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case t, ticker, side, broker, qty, price, fee
+        case isPaper = "is_paper"
+    }
+}
+
+public struct LedgerSnapshot: Codable, Equatable, Sendable {
+    public let activeMode: String
+    public let cashAvailable: Double
+    public let equityTotal: Double
+    public let lastBrokerSyncAt: Int64
+    public let lastSyncDrift: Double
+    public let positions: [PositionItem]
+    public let trades: [TradeItem]
+
+    enum CodingKeys: String, CodingKey {
+        case positions, trades
+        case activeMode = "active_mode"
+        case cashAvailable = "cash_available"
+        case equityTotal = "equity_total"
+        case lastBrokerSyncAt = "last_broker_sync_at"
+        case lastSyncDrift = "last_sync_drift"
+    }
+}
+
+public struct SecretsStatusResponse: Codable, Equatable, Sendable {
+    public let backend: String
+    public let keys: [String: String]
+}
+
+public struct SimpleOkResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let error: String?
+}
+
+public struct JobLogResponse: Codable, Equatable, Sendable {
+    public let pid: Int
+    public let output: String
+}
+
+public struct LlmConfigSnapshot: Codable, Equatable, Sendable {
+    public var llmMode: String
+    public var primaryProvider: String
+    public var agyEnabled: Bool
+    public var agyPath: String
+    public var agyFound: Bool
+    public var agyResolvedPath: String
+    public var claudeEnabled: Bool
+    public var claudePath: String
+    public var claudeFound: Bool
+    public var claudeResolvedPath: String
+
+    enum CodingKeys: String, CodingKey {
+        case llmMode = "llm_mode"
+        case primaryProvider = "primary_provider"
+        case agyEnabled = "agy_enabled"
+        case agyPath = "agy_path"
+        case agyFound = "agy_found"
+        case agyResolvedPath = "agy_resolved_path"
+        case claudeEnabled = "claude_enabled"
+        case claudePath = "claude_path"
+        case claudeFound = "claude_found"
+        case claudeResolvedPath = "claude_resolved_path"
+    }
+}
+
+public struct LlmConfigUpdateRequest: Codable, Sendable {
+    public let agyEnabled: Bool
+    public let agyPath: String
+    public let claudeEnabled: Bool
+    public let claudePath: String
+    public let llmMode: String
+    public let primaryProvider: String
+
+    enum CodingKeys: String, CodingKey {
+        case agyEnabled = "agy_enabled"
+        case agyPath = "agy_path"
+        case claudeEnabled = "claude_enabled"
+        case claudePath = "claude_path"
+        case llmMode = "llm_mode"
+        case primaryProvider = "primary_provider"
+    }
+}
+
+public struct UniverseItem: Codable, Identifiable, Equatable, Sendable {
+    public var id: String { ticker }
+    public let ticker: String
+    public let exchange: String
+    public let tier: String
+    public let avgDollarVol: Double
+    public let active: Bool
+    public let lastPolledAt: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case ticker, exchange, tier, active
+        case avgDollarVol = "avg_dollar_vol"
+        case lastPolledAt = "last_polled_at"
+    }
+}
+
+public struct RiskConfigSnapshot: Codable, Equatable, Sendable {
+    public var maxPctPerStock: Double
+    public var minOrderDollars: Double
+    public var maxHoldHours: Int
+    public var paperSlippageBps: Double
+    public var includeTsx: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case maxPctPerStock = "max_pct_per_stock"
+        case minOrderDollars = "min_order_dollars"
+        case maxHoldHours = "max_hold_hours"
+        case paperSlippageBps = "paper_slippage_bps"
+        case includeTsx = "include_tsx"
+    }
+}
+
+public struct PublishConfigSnapshot: Codable, Equatable, Sendable {
+    public var publishEnabled: Bool
+    public var gitRepoPath: String
+    public var publishSubfolder: String
+
+    enum CodingKeys: String, CodingKey {
+        case publishEnabled = "publish_enabled"
+        case gitRepoPath = "git_repo_path"
+        case publishSubfolder = "publish_subfolder"
+    }
+}

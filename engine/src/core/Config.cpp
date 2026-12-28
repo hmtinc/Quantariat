@@ -1,0 +1,254 @@
+#include "core/Config.hpp"
+
+#include "core/Json.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+
+namespace quantariat {
+namespace {
+
+std::string trim(const std::string& s) {
+    size_t start = 0;
+    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) {
+        ++start;
+    }
+    size_t end = s.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) {
+        --end;
+    }
+    return s.substr(start, end - start);
+}
+
+std::string stripComment(const std::string& line) {
+    bool inQuotes = false;
+    for (size_t i = 0; i < line.size(); ++i) {
+        if (line[i] == '"' && (i == 0 || line[i - 1] != '\\')) {
+            inQuotes = !inQuotes;
+        } else if (line[i] == '#' && !inQuotes) {
+            return line.substr(0, i);
+        }
+    }
+    return line;
+}
+
+std::string unquote(const std::string& value) {
+    if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
+        return value.substr(1, value.size() - 2);
+    }
+    return value;
+}
+
+bool parseBool(const std::string& value) {
+    std::string lower = value;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return lower == "true" || lower == "1";
+}
+
+std::vector<std::string> parseStringArray(const std::string& value) {
+    std::vector<std::string> out;
+    if (value.size() < 2 || value.front() != '[' || value.back() != ']') {
+        return out;
+    }
+    std::string inner = value.substr(1, value.size() - 2);
+    std::stringstream ss(inner);
+    std::string item;
+    while (std::getline(ss, item, ',')) {
+        item = unquote(trim(item));
+        if (!item.empty()) {
+            out.push_back(item);
+        }
+    }
+    return out;
+}
+
+void applyKeyValue(Config& cfg,
+                   const std::string& section,
+                   const std::string& key,
+                   const std::string& rawValue) {
+    std::string val = trim(rawValue);
+    if (section == "general") {
+        if (key == "data_dir") cfg.dataDir = unquote(val);
+        else if (key == "algos_dir") cfg.algosDir = unquote(val);
+        else if (key == "rscript_path") cfg.rscriptPath = unquote(val);
+        else if (key == "log_level") cfg.logLevel = unquote(val);
+    } else if (section == "universe") {
+        if (key == "min_price") cfg.minPrice = std::stod(val);
+        else if (key == "min_avg_dollar_vol") cfg.minAvgDollarVol = std::stod(val);
+        else if (key == "include_tsx") cfg.includeTsx = parseBool(val);
+        else if (key == "tsx_max_symbols") cfg.tsxMaxSymbols = std::stoi(val);
+        else if (key == "tier1_max") cfg.tier1Max = std::stoi(val);
+        else if (key == "tier2_max") cfg.tier2Max = std::stoi(val);
+    } else if (section == "schedule") {
+        if (key == "tier1_interval_sec") cfg.tier1IntervalSec = std::stoi(val);
+        else if (key == "tier2_interval_sec") cfg.tier2IntervalSec = std::stoi(val);
+        else if (key == "tier3_daily_et") cfg.tier3DailyEt = unquote(val);
+        else if (key == "publish_interval_sec") cfg.publishIntervalSec = std::stoi(val);
+        else if (key == "broker_sync_daily_et") cfg.brokerSyncDailyEt = unquote(val);
+    } else if (section == "risk") {
+        if (key == "starting_cash") cfg.startingCash = std::stod(val);
+        else if (key == "max_pct_per_stock") cfg.maxPctPerStock = std::stod(val);
+        else if (key == "min_order_dollars") cfg.minOrderDollars = std::stod(val);
+        else if (key == "max_hold_hours") cfg.maxHoldHours = std::stoi(val);
+        else if (key == "paper_slippage_bps") cfg.paperSlippageBps = std::stod(val);
+        else if (key == "small_cap_slippage_bps") cfg.smallCapSlippageBps = std::stod(val);
+        else if (key == "consensus_min_pct") cfg.consensusMinPct = std::stod(val);
+    } else if (section == "llm") {
+        if (key == "mode") cfg.llmMode = unquote(val);
+        else if (key == "enabled_providers") cfg.enabledProviders = parseStringArray(val);
+        else if (key == "primary_provider") cfg.primaryProvider = unquote(val);
+        else if (key == "agy_enabled") cfg.agyEnabled = parseBool(val);
+        else if (key == "agy_path") cfg.agyPath = unquote(val);
+        else if (key == "claude_enabled") cfg.claudeEnabled = parseBool(val);
+        else if (key == "claude_path") cfg.claudePath = unquote(val);
+        else if (key == "ollama_endpoint") cfg.ollamaEndpoint = unquote(val);
+        else if (key == "ollama_model") cfg.ollamaModel = unquote(val);
+    } else if (section == "broker") {
+        if (key == "active_mode") cfg.activeBrokerMode = unquote(val);
+    } else if (section == "publish") {
+        if (key == "enabled") cfg.publishEnabled = parseBool(val);
+        else if (key == "git_repo_path") cfg.gitRepoPath = unquote(val);
+        else if (key == "subfolder") cfg.publishSubfolder = unquote(val);
+    }
+}
+
+}  // namespace
+
+std::string Config::defaultDataDir() {
+    const char* home = std::getenv("HOME");
+    std::string base = home ? std::string(home) : ".";
+#if defined(__APPLE__)
+    return base + "/Library/Application Support/Quantariat";
+#else
+    return base + "/.local/share/quantariat";
+#endif
+}
+
+std::string Config::resolvedDataDir() const {
+    return dataDir.empty() ? defaultDataDir() : dataDir;
+}
+
+std::string Config::databasePath() const {
+    return (std::filesystem::path(resolvedDataDir()) / "quantariat.db").string();
+}
+
+std::string Config::logsDir() const {
+    return (std::filesystem::path(resolvedDataDir()) / "logs").string();
+}
+
+Config Config::loadFromFile(const std::string& path) {
+    std::ifstream in(path);
+    if (!in.is_open()) {
+        throw std::runtime_error("Failed to open config file: " + path);
+    }
+
+    Config cfg;
+    cfg.loadedFrom = std::filesystem::absolute(path).string();
+    std::string section;
+    std::string line;
+    size_t lineNo = 0;
+
+    while (std::getline(in, line)) {
+        ++lineNo;
+        std::string cleaned = trim(stripComment(line));
+        if (cleaned.empty()) {
+            continue;
+        }
+        if (cleaned.front() == '[' && cleaned.back() == ']') {
+            section = trim(cleaned.substr(1, cleaned.size() - 2));
+            continue;
+        }
+        size_t eq = cleaned.find('=');
+        if (eq == std::string::npos) {
+            throw std::runtime_error("Malformed TOML line " + std::to_string(lineNo) +
+                                     " in " + path + ": " + cleaned);
+        }
+        std::string key = trim(cleaned.substr(0, eq));
+        std::string val = trim(cleaned.substr(eq + 1));
+        applyKeyValue(cfg, section, key, val);
+    }
+
+    // Resolve relative algos_dir against config parent dir (e.g. code/configs/default.toml -> code/algos)
+    std::filesystem::path algosPath(cfg.algosDir);
+    if (algosPath.is_relative() && !std::filesystem::exists(algosPath)) {
+        auto configDir = std::filesystem::path(cfg.loadedFrom).parent_path();
+        auto candidate = configDir.parent_path() / algosPath;
+        if (std::filesystem::exists(candidate)) {
+            cfg.algosDir = std::filesystem::weakly_canonical(candidate).string();
+        }
+    }
+
+    // Load persisted UI JSON overrides from data_dir (if present) so restarts never reset settings.
+    const std::filesystem::path dataDirPath(cfg.resolvedDataDir());
+    auto loadOverride = [&](const std::string& filename, auto&& applyFn) {
+        auto p = dataDirPath / filename;
+        if (!std::filesystem::exists(p)) return;
+        std::ifstream f(p);
+        if (!f.is_open()) return;
+        std::ostringstream oss;
+        oss << f.rdbuf();
+        try {
+            JsonValue j = JsonValue::parse(oss.str());
+            if (j.isObject()) applyFn(j);
+        } catch (...) {
+        }
+    };
+
+    loadOverride("llm_config.json", [&](const JsonValue& j) {
+        if (j.contains("agy_enabled")) cfg.agyEnabled = j.at("agy_enabled").asBool(cfg.agyEnabled);
+        if (j.contains("agy_path")) cfg.agyPath = j.at("agy_path").asString();
+        if (j.contains("claude_enabled")) cfg.claudeEnabled = j.at("claude_enabled").asBool(cfg.claudeEnabled);
+        if (j.contains("claude_path")) cfg.claudePath = j.at("claude_path").asString();
+        if (j.contains("llm_mode")) cfg.llmMode = j.at("llm_mode").asString();
+        if (j.contains("primary_provider")) cfg.primaryProvider = j.at("primary_provider").asString();
+        cfg.enabledProviders.clear();
+        if (cfg.agyEnabled) cfg.enabledProviders.push_back("agy");
+        if (cfg.claudeEnabled) cfg.enabledProviders.push_back("claude");
+    });
+
+    loadOverride("risk_config.json", [&](const JsonValue& j) {
+        if (j.contains("max_pct_per_stock")) cfg.maxPctPerStock = j.at("max_pct_per_stock").asDouble(cfg.maxPctPerStock);
+        if (j.contains("min_order_dollars")) cfg.minOrderDollars = j.at("min_order_dollars").asDouble(cfg.minOrderDollars);
+        if (j.contains("max_hold_hours")) cfg.maxHoldHours = j.at("max_hold_hours").asInt(cfg.maxHoldHours);
+        if (j.contains("paper_slippage_bps")) cfg.paperSlippageBps = j.at("paper_slippage_bps").asDouble(cfg.paperSlippageBps);
+        if (j.contains("include_tsx")) cfg.includeTsx = j.at("include_tsx").asBool(cfg.includeTsx);
+    });
+
+    loadOverride("publish_config.json", [&](const JsonValue& j) {
+        if (j.contains("publish_enabled")) cfg.publishEnabled = j.at("publish_enabled").asBool(cfg.publishEnabled);
+        if (j.contains("git_repo_path")) cfg.gitRepoPath = j.at("git_repo_path").asString();
+        if (j.contains("publish_subfolder")) cfg.publishSubfolder = j.at("publish_subfolder").asString();
+    });
+
+    return cfg;
+}
+
+Config Config::loadDefault(const std::string& explicitPath) {
+    if (!explicitPath.empty()) {
+        return loadFromFile(explicitPath);
+    }
+
+    const std::vector<std::string> candidates = {
+        "configs/default.toml",
+        "../configs/default.toml",
+        "../../configs/default.toml",
+        "../../../configs/default.toml"
+    };
+    for (const auto& candidate : candidates) {
+        if (std::filesystem::exists(candidate)) {
+            return loadFromFile(candidate);
+        }
+    }
+
+    Config fallback;
+    fallback.loadedFrom = "<built-in defaults>";
+    return fallback;
+}
+
+}  // namespace quantariat

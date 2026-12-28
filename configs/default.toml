@@ -1,0 +1,56 @@
+# Quantariat — Non-secret default configuration
+# For now, LLM Gate uses local CLI tools (agy / claude) — no API keys required.
+
+[general]
+# Empty data_dir defaults to ~/Library/Application Support/Quantariat (macOS)
+# or ~/.local/share/quantariat (Linux).
+data_dir = ""
+algos_dir = "algos"
+rscript_path = "Rscript"
+log_level = "info"
+
+[universe]
+# Broad NYSE/NASDAQ + Top ~500 TSX (.TO) filtered by liquidity
+min_price = 5.0
+min_avg_dollar_vol = 10000000.0
+include_tsx = true
+tsx_max_symbols = 500
+tier1_max = 150
+tier2_max = 500
+
+[schedule]
+tier1_interval_sec = 300
+tier2_interval_sec = 3600
+tier3_daily_et = "16:30"
+publish_interval_sec = 1200
+broker_sync_daily_et = "17:00"
+
+[risk]
+starting_cash = 5000.0
+max_pct_per_stock = 0.10
+min_order_dollars = 250.0
+max_hold_hours = 72
+paper_slippage_bps = 15.0
+small_cap_slippage_bps = 30.0
+consensus_min_pct = 0.45
+
+[llm]
+# Mode: "single" | "consensus" | "critic"
+mode = "single"
+enabled_providers = ["agy"]
+primary_provider = "agy"
+agy_enabled = true
+agy_path = "agy"
+claude_enabled = false
+claude_path = "claude"
+ollama_endpoint = "http://127.0.0.1:11434"
+ollama_model = "llama3.1:8b"
+
+[broker]
+# Active mode: "paper" | "ibkr" | "questrade"
+active_mode = "paper"
+
+[publish]
+enabled = false
+git_repo_path = ""
+subfolder = "quantariat"

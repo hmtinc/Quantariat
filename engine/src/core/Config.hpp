@@ -1,0 +1,70 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+namespace quantariat {
+
+struct Config {
+    // [general]
+    std::string dataDir;
+    std::string algosDir = "algos";
+    std::string rscriptPath = "Rscript";
+    std::string logLevel = "info";
+
+    // [universe]
+    double minPrice = 5.0;
+    double minAvgDollarVol = 10000000.0;
+    bool includeTsx = true;
+    int tsxMaxSymbols = 500;
+    int tier1Max = 150;
+    int tier2Max = 500;
+
+    // [schedule]
+    int tier1IntervalSec = 300;
+    int tier2IntervalSec = 3600;
+    std::string tier3DailyEt = "16:30";
+    int publishIntervalSec = 1200;
+    std::string brokerSyncDailyEt = "17:00";
+
+    // [risk]
+    double startingCash = 5000.0;
+    double maxPctPerStock = 0.10;
+    double minOrderDollars = 250.0;
+    int maxHoldHours = 72;
+    double paperSlippageBps = 15.0;
+    double smallCapSlippageBps = 30.0;
+    double consensusMinPct = 0.45;
+
+    // [llm]
+    std::string llmMode = "single";  // "single" | "consensus" | "critic"
+    std::vector<std::string> enabledProviders = {"agy"};
+    std::string primaryProvider = "agy";
+    bool agyEnabled = true;
+    std::string agyPath = "agy";
+    bool claudeEnabled = false;
+    std::string claudePath = "claude";
+    std::string ollamaEndpoint = "http://127.0.0.1:11434";
+    std::string ollamaModel = "llama3.1:8b";
+
+    // [broker]
+    std::string activeBrokerMode = "paper";  // "paper" | "ibkr" | "questrade"
+
+    // [publish]
+    bool publishEnabled = false;
+    std::string gitRepoPath;
+    std::string publishSubfolder = "quantariat";
+
+    // Resolved runtime metadata
+    std::string loadedFrom;
+
+    std::string resolvedDataDir() const;
+    std::string databasePath() const;
+    std::string logsDir() const;
+
+    static Config loadFromFile(const std::string& path);
+    static Config loadDefault(const std::string& explicitPath = "");
+    static std::string defaultDataDir();
+};
+
+}  // namespace quantariat

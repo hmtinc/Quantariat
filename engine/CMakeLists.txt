@@ -1,0 +1,123 @@
+cmake_minimum_required(VERSION 3.20)
+project(quantariat LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Export compile commands for tooling (Ninja / Makefiles)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+find_package(SQLite3 REQUIRED)
+
+set(QUANTARIAT_CORE_SOURCES
+    src/core/Config.cpp
+    src/core/Json.cpp
+    src/core/Logger.cpp
+    src/core/SecretsStore.cpp
+    src/storage/SqliteDatabase.cpp
+    src/storage/Repositories.cpp
+    src/data/YahooSource.cpp
+    src/data/NewsSources.cpp
+    src/data/UniverseManager.cpp
+    src/algos/RRuntimeCheck.cpp
+    src/algos/AlgoRegistry.cpp
+    src/algos/AlgoRunner.cpp
+    src/signal/SignalCombiner.cpp
+    src/signal/RiskGuardrails.cpp
+    src/broker/PaperBroker.cpp
+    src/daemon/Scheduler.cpp
+    src/daemon/ProcessRunner.cpp
+    src/daemon/LocalApiServer.cpp
+    src/llm/CliLlmClient.cpp
+    src/llm/PromptBuilder.cpp
+    src/llm/LlmGate.cpp
+    src/publish/SnapshotBuilder.cpp
+    src/publish/GitSitePublisher.cpp
+    src/broker/BrokerReconciler.cpp
+    src/backtest/ValidationReport.cpp
+)
+
+add_library(quantariat_core STATIC ${QUANTARIAT_CORE_SOURCES})
+
+target_include_directories(quantariat_core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+if(TARGET SQLite3::SQLite3)
+    target_link_libraries(quantariat_core PUBLIC SQLite3::SQLite3)
+else()
+    target_link_libraries(quantariat_core PUBLIC SQLite::SQLite3)
+endif()
+
+if(APPLE)
+    target_link_libraries(quantariat_core PUBLIC
+        "-framework CoreFoundation"
+        "-framework Security"
+    )
+endif()
+
+if(MSVC)
+    target_compile_options(quantariat_core PRIVATE /W4 /WX-)
+else()
+    target_compile_options(quantariat_core PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+add_executable(quantariat src/main.cpp)
+target_link_libraries(quantariat PRIVATE quantariat_core)
+
+if(MSVC)
+    target_compile_options(quantariat PRIVATE /W4 /WX-)
+else()
+    target_compile_options(quantariat PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# Nice Xcode organization when configured with -G Xcode
+if(CMAKE_GENERATOR STREQUAL "Xcode")
+    source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR}/src PREFIX "Source Files"
+                 FILES ${QUANTARIAT_CORE_SOURCES} src/main.cpp)
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(quantariat_tests_phase1 tests/test_phase1.cpp)
+    target_link_libraries(quantariat_tests_phase1 PRIVATE quantariat_core)
+    target_compile_options(quantariat_tests_phase1 PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME phase1_unit_tests COMMAND quantariat_tests_phase1)
+
+    add_executable(quantariat_tests_phase2 tests/test_phase2.cpp)
+    target_link_libraries(quantariat_tests_phase2 PRIVATE quantariat_core)
+    target_compile_options(quantariat_tests_phase2 PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_definitions(quantariat_tests_phase2 PRIVATE
+        QUANTARIAT_ALGOS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../algos")
+    add_test(NAME phase2_unit_tests COMMAND quantariat_tests_phase2)
+
+    add_executable(quantariat_tests_phase3 tests/test_phase3.cpp)
+    target_link_libraries(quantariat_tests_phase3 PRIVATE quantariat_core)
+    target_compile_options(quantariat_tests_phase3 PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_definitions(quantariat_tests_phase3 PRIVATE
+        QUANTARIAT_ALGOS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../algos")
+    add_test(NAME phase3_unit_tests COMMAND quantariat_tests_phase3)
+
+    add_executable(quantariat_tests_phase45 tests/test_phase45.cpp)
+    target_link_libraries(quantariat_tests_phase45 PRIVATE quantariat_core)
+    target_compile_options(quantariat_tests_phase45 PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME phase45_unit_tests COMMAND quantariat_tests_phase45)
+
+    add_executable(quantariat_tests_phase5 tests/test_phase5.cpp)
+    target_link_libraries(quantariat_tests_phase5 PRIVATE quantariat_core)
+    target_compile_options(quantariat_tests_phase5 PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME phase5_unit_tests COMMAND quantariat_tests_phase5)
+
+    add_executable(quantariat_tests_phase6 tests/test_phase6.cpp)
+    target_link_libraries(quantariat_tests_phase6 PRIVATE quantariat_core)
+    target_compile_options(quantariat_tests_phase6 PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME phase6_unit_tests COMMAND quantariat_tests_phase6)
+
+    add_executable(quantariat_tests_phase7 tests/test_phase7.cpp)
+    target_link_libraries(quantariat_tests_phase7 PRIVATE quantariat_core)
+    target_compile_options(quantariat_tests_phase7 PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME phase7_unit_tests COMMAND quantariat_tests_phase7)
+endif()
+
+install(TARGETS quantariat RUNTIME DESTINATION bin)

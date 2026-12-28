@@ -30,3 +30,37 @@
 *.exe
 *.out
 *.app
+
+# Build directories & generated IDE projects (never commit .xcodeproj inside engine/)
+build/
+build-xcode/
+.build/
+ui-mac/.build/
+ui-mac/build/
+.swiftpm/
+ui-mac/.swiftpm/
+engine/build/
+engine/build-xcode/
+engine/*.xcodeproj/
+engine/*.xcworkspace/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+CMakeUserPresets.json
+
+# Runtime state, databases & logs
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+logs/
+*.log
+
+# Secrets & local overrides (NEVER commit)
+secrets.env
+*.env
+.env.*
+config.local.toml
+
+# macOS
+.DS_Store

@@ -1,0 +1,776 @@
+#include "daemon/LocalApiServer.hpp"
+
+#include "algos/AlgoRegistry.hpp"
+#include "algos/RRuntimeCheck.hpp"
+#include "core/Json.hpp"
+#include "data/UniverseManager.hpp"
+#include "llm/CliLlmClient.hpp"
+#include "storage/Repositories.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cerrno>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <poll.h>
+#include <sstream>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+namespace quantariat {
+namespace {
+
+bool isAllowedSecretKey(const std::string& key) {
+    return key == "GEMINI_API_KEY" ||
+           key == "ANTHROPIC_API_KEY";
+}
+
+std::vector<std::string> tailFileLines(const std::string& path, size_t maxLines) {
+    std::ifstream in(path);
+    std::vector<std::string> lines;
+    std::string line;
+    while (std::getline(in, line)) {
+        lines.push_back(std::move(line));
+    }
+    if (lines.size() > maxLines) {
+        lines.erase(lines.begin(), lines.begin() + static_cast<ptrdiff_t>(lines.size() - maxLines));
+    }
+    return lines;
+}
+
+}  // namespace
+
+LocalApiServer::LocalApiServer(Config& cfg,
+                               SqliteDatabase& db,
+                               SecretsStore& secrets,
+                               Logger& logger,
+                               std::atomic<bool>& paused,
+                               RunJobFn runJob,
+                               KillJobFn killJob,
+                               JobLogFn jobLog)
+    : cfg_(cfg),
+      db_(db),
+      secrets_(secrets),
+      logger_(logger),
+      paused_(paused),
+      runJob_(std::move(runJob)),
+      killJob_(std::move(killJob)),
+      jobLog_(std::move(jobLog)) {}
+
+std::string LocalApiServer::defaultSocketPath(const Config& cfg) {
+    return (std::filesystem::path(cfg.resolvedDataDir()) / "quantariat.sock").string();
+}
+
+ApiResponse LocalApiServer::handleRequest(const std::string& method,
+                                          const std::string& path,
+                                          const std::string& body) {
+    if (method == "GET" && path == "/status") {
+        auto sum = db_.summary();
+        auto r = RRuntimeCheck::check(cfg_.rscriptPath);
+        JsonValue out;
+        out["running"] = true;
+        out["paused"] = paused_.load();
+        out["broker_mode"] = sum.ledger.activeMode;
+        out["cash_available"] = sum.ledger.cashAvailable;
+        out["equity_total"] = sum.ledger.equityTotal;
+        out["universe_count"] = sum.universeCount;
+        out["bar_count"] = sum.barCount;
+        out["evaluation_count"] = sum.evaluationCount;
+        out["open_positions"] = sum.openPositionCount;
+        out["trades_count"] = sum.tradeCount;
+        out["rscript_ok"] = r.ok;
+        out["rscript_version"] = r.version;
+        out["max_pct_per_stock"] = cfg_.maxPctPerStock;
+        out["min_order_dollars"] = cfg_.minOrderDollars;
+        out["max_hold_hours"] = cfg_.maxHoldHours;
+        out["llm_mode"] = cfg_.llmMode;
+        out["primary_provider"] = cfg_.primaryProvider;
+        return {200, out.dump(false)};
+    }
+
+    if (method == "GET" && path == "/jobs") {
+        JobRepo repo(db_);
+        JsonValue::Array arr;
+        for (const auto& j : repo.listRecent(50)) {
+            JsonValue obj;
+            obj["id"] = j.id;
+            obj["job_name"] = j.jobName;
+            obj["pid"] = j.pid;
+            obj["started_at"] = j.startedAt;
+            obj["finished_at"] = j.finishedAt;
+            obj["exit_code"] = j.exitCode;
+            obj["status"] = j.status;
+            obj["summary"] = j.summary;
+            arr.push_back(std::move(obj));
+        }
+        return {200, JsonValue(std::move(arr)).dump(false)};
+    }
+
+    if (method == "POST" && path == "/jobs/clear") {
+        db_.exec("DELETE FROM jobs WHERE status != 'running';");
+        logger_.info("jobs", "Cleared finished/killed/error job history");
+        return {200, "{\"ok\":true}"};
+    }
+
+    if (method == "POST" && path.rfind("/jobs/", 0) == 0 &&
+        path.size() > 10 && path.substr(path.size() - 4) == "/run") {
+        std::string jobId = path.substr(6, path.size() - 10);
+        bool ok = runJob_ ? runJob_(jobId) : false;
+        JsonValue out;
+        out["ok"] = ok;
+        out["job_id"] = jobId;
+        return {ok ? 200 : 400, out.dump(false)};
+    }
+
+    if (method == "POST" && path.rfind("/jobs/", 0) == 0 &&
+        path.size() > 11 && path.substr(path.size() - 5) == "/kill") {
+        std::string pidStr = path.substr(6, path.size() - 11);
+        int pid = 0;
+        try { pid = std::stoi(pidStr); } catch (...) { pid = 0; }
+        bool ok = (pid > 0 && killJob_) ? killJob_(pid) : false;
+        JsonValue out;
+        out["ok"] = ok;
+        out["pid"] = pid;
+        return {ok ? 200 : 400, out.dump(false)};
+    }
+
+    if (method == "GET" && path.rfind("/jobs/", 0) == 0 &&
+        path.size() > 10 && path.substr(path.size() - 4) == "/log") {
+        std::string pidStr = path.substr(6, path.size() - 10);
+        int pid = 0;
+        try { pid = std::stoi(pidStr); } catch (...) { pid = 0; }
+        std::string logText = (pid > 0 && jobLog_) ? jobLog_(pid) : "";
+        JsonValue out;
+        out["pid"] = pid;
+        out["output"] = logText;
+        return {200, out.dump(false)};
+    }
+
+    if (method == "GET" && path == "/algos") {
+        JsonValue::Array arr;
+        for (const auto& a : AlgoRegistry::scanFolder(cfg_.algosDir)) {
+            JsonValue obj;
+            obj["id"] = a.id;
+            obj["name"] = a.name;
+            obj["path"] = a.path;
+            obj["horizon"] = a.horizon;
+            obj["weight"] = a.weight;
+            obj["enabled"] = a.enabled;
+            arr.push_back(std::move(obj));
+        }
+        return {200, JsonValue(std::move(arr)).dump(false)};
+    }
+
+    if (method == "POST" && path.rfind("/algos/", 0) == 0 && path.size() > 7) {
+        std::string algoId = path.substr(7);
+        if (algoId.find('/') != std::string::npos || algoId.find("..") != std::string::npos) {
+            return {400, "{\"ok\":false,\"error\":\"Invalid algo id\"}"};
+        }
+        try {
+            JsonValue req = JsonValue::parse(body);
+            auto fullPath = std::filesystem::path(cfg_.algosDir) / algoId;
+            if (!std::filesystem::exists(fullPath)) {
+                return {404, "{\"ok\":false,\"error\":\"Algo not found\"}"};
+            }
+            AlgoMeta cur = AlgoRegistry::parseMetadata(fullPath.string());
+            bool enabled = req.contains("enabled") ? req.at("enabled").asBool(cur.enabled) : cur.enabled;
+            double weight = req.contains("weight") ? req.at("weight").asDouble(cur.weight) : cur.weight;
+            weight = std::clamp(weight, 0.0, 10.0);
+            bool ok = AlgoRegistry::updateMetadata(fullPath.string(), enabled, weight);
+            logger_.info("algos", "Updated " + algoId + " enabled=" + (enabled ? "true" : "false") +
+                                  " weight=" + std::to_string(weight));
+            JsonValue out;
+            out["ok"] = ok;
+            out["id"] = algoId;
+            out["enabled"] = enabled;
+            out["weight"] = weight;
+            return {ok ? 200 : 500, out.dump(false)};
+        } catch (const std::exception& ex) {
+            return {400, std::string("{\"ok\":false,\"error\":\"") +
+                             JsonValue::escapeString(ex.what()) + "\"}"};
+        }
+    }
+
+    if (method == "GET" && path == "/universe") {
+        UniverseRepo repo(db_);
+        JsonValue::Array arr;
+        for (const auto& e : repo.listAllActive()) {
+            JsonValue obj;
+            obj["ticker"] = e.ticker;
+            obj["exchange"] = e.exchange;
+            obj["tier"] = toString(e.tier);
+            obj["avg_dollar_vol"] = e.avgDollarVol;
+            obj["active"] = e.active;
+            obj["last_polled_at"] = e.lastPolledAt;
+            arr.push_back(std::move(obj));
+        }
+        return {200, JsonValue(std::move(arr)).dump(false)};
+    }
+
+    if (method == "POST" && path == "/universe") {
+        try {
+            JsonValue req = JsonValue::parse(body);
+            std::string rawTickers = req.at("tickers").asString();
+            std::string tierStr = req.contains("tier") ? req.at("tier").asString() : "hot";
+            TickerTier tier = tierStr == "warm" ? TickerTier::Warm :
+                              tierStr == "cold" ? TickerTier::Cold : TickerTier::Hot;
+            std::string defaultExchange = req.contains("exchange") ? req.at("exchange").asString() : "NASDAQ";
+
+            UniverseRepo repo(db_);
+            JsonValue::Array added;
+            std::stringstream ss(rawTickers);
+            std::string token;
+            while (std::getline(ss, token, ',')) {
+                std::string t;
+                for (char ch : token) {
+                    if (!std::isspace(static_cast<unsigned char>(ch))) {
+                        t.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
+                    }
+                }
+                if (t.empty()) continue;
+                bool isTsx = t.size() > 3 && t.substr(t.size() - 3) == ".TO";
+                std::string ex = isTsx ? "TSX" : defaultExchange;
+                repo.upsert({t, ex, tier, 10000000.0, true, 0});
+                added.emplace_back(t);
+            }
+            if (added.empty()) {
+                return {400, "{\"ok\":false,\"error\":\"No valid tickers provided\"}"};
+            }
+            logger_.info("universe", "Added " + std::to_string(added.size()) + " ticker(s) tier=" + tierStr);
+            JsonValue out;
+            out["ok"] = true;
+            out["added"] = std::move(added);
+            return {200, out.dump(false)};
+        } catch (const std::exception& ex) {
+            return {400, std::string("{\"ok\":false,\"error\":\"") +
+                             JsonValue::escapeString(ex.what()) + "\"}"};
+        }
+    }
+
+    if (method == "DELETE" && path.rfind("/universe/", 0) == 0 && path.size() > 10) {
+        std::string ticker = path.substr(10);
+        std::transform(ticker.begin(), ticker.end(), ticker.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        UniverseRepo repo(db_);
+        repo.setActive(ticker, false);
+        logger_.info("universe", "Deactivated ticker=" + ticker);
+        JsonValue out;
+        out["ok"] = true;
+        out["ticker"] = ticker;
+        return {200, out.dump(false)};
+    }
+
+    if (method == "POST" && path == "/universe/refresh") {
+        UniverseRepo repo(db_);
+        std::string csvHint;
+        if (!cfg_.loadedFrom.empty() && cfg_.loadedFrom[0] != '<') {
+            csvHint = (std::filesystem::path(cfg_.loadedFrom).parent_path().parent_path() / "default_tickers.csv").string();
+        }
+        auto seed = UniverseManager::seedBaselineUniverse(cfg_.includeTsx, csvHint);
+        for (const auto& entry : seed) {
+            repo.upsert(entry);
+        }
+        logger_.info("universe", "Refreshed baseline universe count=" + std::to_string(seed.size()));
+        JsonValue out;
+        out["ok"] = true;
+        out["count"] = static_cast<int64_t>(seed.size());
+        return {200, out.dump(false)};
+    }
+
+    if (method == "POST" && path == "/universe/preset") {
+        try {
+            JsonValue req = JsonValue::parse(body);
+            std::string preset = req.contains("preset") ? req.at("preset").asString() : "limited";
+            if (preset != "limited" && preset != "full") {
+                return {400, "{\"ok\":false,\"error\":\"preset must be 'limited' or 'full'\"}"};
+            }
+            const std::string filename = (preset == "full") ? "full_list.csv" : "default_tickers.csv";
+            std::vector<std::string> candidates;
+            if (!cfg_.loadedFrom.empty() && cfg_.loadedFrom[0] != '<') {
+                candidates.push_back((std::filesystem::path(cfg_.loadedFrom).parent_path().parent_path() / filename).string());
+            }
+            candidates.push_back(filename);
+            candidates.push_back("../" + filename);
+            candidates.push_back("../../" + filename);
+
+            std::vector<UniverseEntry> entries;
+            for (const auto& p : candidates) {
+                if (std::filesystem::exists(p)) {
+                    entries = UniverseManager::loadFromCsvFile(p, cfg_.includeTsx);
+                    if (!entries.empty()) break;
+                }
+            }
+            if (entries.empty()) {
+                entries = UniverseManager::seedBaselineUniverse(cfg_.includeTsx);
+            }
+
+            UniverseRepo repo(db_);
+            db_.transaction([&]() {
+                repo.deactivateAll();
+                for (const auto& entry : entries) {
+                    repo.upsert(entry);
+                }
+            });
+            logger_.info("universe", "Applied preset '" + preset + "' count=" + std::to_string(entries.size()));
+            JsonValue out;
+            out["ok"] = true;
+            out["preset"] = preset;
+            out["count"] = static_cast<int64_t>(entries.size());
+            return {200, out.dump(false)};
+        } catch (const std::exception& ex) {
+            return {400, std::string("{\"ok\":false,\"error\":\"") +
+                             JsonValue::escapeString(ex.what()) + "\"}"};
+        }
+    }
+
+    if (method == "POST" && path == "/universe/import") {
+        try {
+            JsonValue req = JsonValue::parse(body);
+            std::string csvText = req.at("csv").asString();
+            std::string mode = req.contains("mode") ? req.at("mode").asString() : "merge";
+            if (mode != "merge" && mode != "overwrite") {
+                return {400, "{\"ok\":false,\"error\":\"mode must be 'merge' or 'overwrite'\"}"};
+            }
+            auto entries = UniverseManager::parseCsv(csvText, cfg_.includeTsx);
+            if (entries.empty()) {
+                return {400, "{\"ok\":false,\"error\":\"No valid tickers found in CSV\"}"};
+            }
+            UniverseRepo repo(db_);
+            db_.transaction([&]() {
+                if (mode == "overwrite") {
+                    repo.deactivateAll();
+                }
+                for (const auto& entry : entries) {
+                    repo.upsert(entry);
+                }
+            });
+            logger_.info("universe", "Imported " + std::to_string(entries.size()) + " ticker(s) mode=" + mode);
+            JsonValue out;
+            out["ok"] = true;
+            out["mode"] = mode;
+            out["count"] = static_cast<int64_t>(entries.size());
+            return {200, out.dump(false)};
+        } catch (const std::exception& ex) {
+            return {400, std::string("{\"ok\":false,\"error\":\"") +
+                             JsonValue::escapeString(ex.what()) + "\"}"};
+        }
+    }
+
+    if (method == "POST" && path == "/ledger/paper/adjust") {
+        LedgerRepo repo(db_);
+        auto state = repo.getState();
+        if (state.activeMode != "paper") {
+            return {400, "{\"ok\":false,\"error\":\"Paper cash adjustments are only allowed in paper mode\"}"};
+        }
+        try {
+            JsonValue req = JsonValue::parse(body);
+            double delta = req.at("delta").asDouble(0.0);
+            if (state.cashAvailable + delta < 0.0) {
+                return {400, "{\"ok\":false,\"error\":\"Insufficient paper cash for withdrawal\"}"};
+            }
+            state.cashAvailable += delta;
+            state.equityTotal = std::max(0.0, state.equityTotal + delta);
+            repo.updateState(state);
+            logger_.info("paper-ledger", "Adjusted paper cash delta=" + std::to_string(delta) +
+                                         " new_cash=" + std::to_string(state.cashAvailable));
+            JsonValue out;
+            out["ok"] = true;
+            out["cash_available"] = state.cashAvailable;
+            out["equity_total"] = state.equityTotal;
+            return {200, out.dump(false)};
+        } catch (const std::exception& ex) {
+            return {400, std::string("{\"ok\":false,\"error\":\"") +
+                             JsonValue::escapeString(ex.what()) + "\"}"};
+        }
+    }
+
+    if (method == "POST" && path == "/ledger/paper/reset") {
+        LedgerRepo repo(db_);
+        auto state = repo.getState();
+        if (state.activeMode != "paper") {
+            return {400, "{\"ok\":false,\"error\":\"Paper reset is only allowed in paper mode\"}"};
+        }
+        try {
+            JsonValue req = JsonValue::parse(body);
+            double startingCash = req.contains("starting_cash")
+                                      ? req.at("starting_cash").asDouble(cfg_.startingCash)
+                                      : cfg_.startingCash;
+            if (startingCash <= 0.0) {
+                return {400, "{\"ok\":false,\"error\":\"starting_cash must be positive\"}"};
+            }
+            repo.resetPaper(startingCash);
+            logger_.info("paper-ledger", "Reset paper account to $" + std::to_string(startingCash));
+            JsonValue out;
+            out["ok"] = true;
+            out["cash_available"] = startingCash;
+            out["equity_total"] = startingCash;
+            return {200, out.dump(false)};
+        } catch (const std::exception& ex) {
+            return {400, std::string("{\"ok\":false,\"error\":\"") +
+                             JsonValue::escapeString(ex.what()) + "\"}"};
+        }
+    }
+
+    if (method == "GET" && path == "/shortlist") {
+        EvalRepo repo(db_);
+        JsonValue::Array arr;
+        for (const auto& e : repo.listLatestCombined(30)) {
+            JsonValue obj;
+            obj["ticker"] = e.ticker;
+            obj["eval_time"] = e.evalTime;
+            obj["score"] = e.score;
+            obj["confidence"] = e.confidence;
+            obj["verdict"] = e.verdict;
+            obj["consensus_pct"] = e.consensusPct;
+            obj["gkyz_vol"] = e.gkyzVol;
+            obj["ou_half_life"] = e.ouHalfLife;
+            obj["amihud_shock"] = e.amihudShock;
+            obj["perm_entropy"] = e.permEntropy;
+            obj["note"] = e.note;
+            arr.push_back(std::move(obj));
+        }
+        return {200, JsonValue(std::move(arr)).dump(false)};
+    }
+
+    if (method == "GET" && path == "/ledger") {
+        LedgerRepo repo(db_);
+        auto s = repo.getState();
+        JsonValue::Array posArr;
+        for (const auto& p : repo.listOpenPositions()) {
+            JsonValue obj;
+            obj["id"] = p.id;
+            obj["ticker"] = p.ticker;
+            obj["broker"] = p.broker;
+            obj["qty"] = p.qty;
+            obj["avg_entry"] = p.avgEntry;
+            obj["opened_at"] = p.openedAt;
+            obj["stop_price"] = p.stopPrice;
+            obj["target_price"] = p.targetPrice;
+            posArr.push_back(std::move(obj));
+        }
+        JsonValue::Array tradeArr;
+        for (const auto& t : repo.listRecentTrades(50)) {
+            JsonValue obj;
+            obj["t"] = t.t;
+            obj["ticker"] = t.ticker;
+            obj["side"] = t.side;
+            obj["broker"] = t.broker;
+            obj["qty"] = t.qty;
+            obj["price"] = t.price;
+            obj["fee"] = t.fee;
+            obj["is_paper"] = t.isPaper;
+            tradeArr.push_back(std::move(obj));
+        }
+        JsonValue out;
+        out["active_mode"] = s.activeMode;
+        out["cash_available"] = s.cashAvailable;
+        out["equity_total"] = s.equityTotal;
+        out["last_broker_sync_at"] = s.lastBrokerSyncAt;
+        out["last_sync_drift"] = s.lastSyncDrift;
+        out["positions"] = std::move(posArr);
+        out["trades"] = std::move(tradeArr);
+        return {200, out.dump(false)};
+    }
+
+    if (method == "GET" && path == "/config") {
+        JsonValue out;
+        out["algos_dir"] = cfg_.algosDir;
+        out["rscript_path"] = cfg_.rscriptPath;
+        out["max_pct_per_stock"] = cfg_.maxPctPerStock;
+        out["min_order_dollars"] = cfg_.minOrderDollars;
+        out["max_hold_hours"] = cfg_.maxHoldHours;
+        out["paper_slippage_bps"] = cfg_.paperSlippageBps;
+        out["include_tsx"] = cfg_.includeTsx;
+        out["llm_mode"] = cfg_.llmMode;
+        out["primary_provider"] = cfg_.primaryProvider;
+        out["agy_enabled"] = cfg_.agyEnabled;
+        out["agy_path"] = cfg_.agyPath;
+        out["agy_found"] = CliLlmClient::binaryExists(cfg_.agyPath);
+        out["agy_resolved_path"] = CliLlmClient::resolveBinaryPath(cfg_.agyPath);
+        out["claude_enabled"] = cfg_.claudeEnabled;
+        out["claude_path"] = cfg_.claudePath;
+        out["claude_found"] = CliLlmClient::binaryExists(cfg_.claudePath);
+        out["claude_resolved_path"] = CliLlmClient::resolveBinaryPath(cfg_.claudePath);
+        out["active_broker_mode"] = cfg_.activeBrokerMode;
+        out["publish_enabled"] = cfg_.publishEnabled;
+        out["git_repo_path"] = cfg_.gitRepoPath;
+        out["publish_subfolder"] = cfg_.publishSubfolder;
+        return {200, out.dump(false)};
+    }
+
+    if (method == "POST" && path == "/config/publish") {
+        try {
+            JsonValue req = JsonValue::parse(body);
+            if (req.contains("publish_enabled")) {
+                cfg_.publishEnabled = req.at("publish_enabled").asBool(cfg_.publishEnabled);
+            }
+            if (req.contains("git_repo_path")) {
+                cfg_.gitRepoPath = req.at("git_repo_path").asString();
+            }
+            if (req.contains("publish_subfolder")) {
+                cfg_.publishSubfolder = req.at("publish_subfolder").asString();
+            }
+
+            auto overridePath = std::filesystem::path(cfg_.resolvedDataDir()) / "publish_config.json";
+            std::error_code ec;
+            std::filesystem::create_directories(overridePath.parent_path(), ec);
+            JsonValue saved;
+            saved["publish_enabled"] = cfg_.publishEnabled;
+            saved["git_repo_path"] = cfg_.gitRepoPath;
+            saved["publish_subfolder"] = cfg_.publishSubfolder;
+            std::ofstream outFile(overridePath, std::ios::trunc);
+            if (outFile.is_open()) {
+                outFile << saved.dump(true) << "\n";
+            }
+
+            logger_.info("publish-config", "Updated git publish target enabled=" +
+                                           std::string(cfg_.publishEnabled ? "true" : "false") +
+                                           " repo=" + cfg_.gitRepoPath);
+            saved["ok"] = true;
+            return {200, saved.dump(false)};
+        } catch (const std::exception& ex) {
+            return {400, std::string("{\"ok\":false,\"error\":\"") +
+                             JsonValue::escapeString(ex.what()) + "\"}"};
+        }
+    }
+
+    if (method == "POST" && path == "/config/risk") {
+        try {
+            JsonValue req = JsonValue::parse(body);
+            if (req.contains("max_pct_per_stock")) {
+                cfg_.maxPctPerStock = std::clamp(req.at("max_pct_per_stock").asDouble(cfg_.maxPctPerStock), 0.01, 1.0);
+            }
+            if (req.contains("min_order_dollars")) {
+                cfg_.minOrderDollars = std::max(1.0, req.at("min_order_dollars").asDouble(cfg_.minOrderDollars));
+            }
+            if (req.contains("max_hold_hours")) {
+                cfg_.maxHoldHours = std::max(1, req.at("max_hold_hours").asInt(cfg_.maxHoldHours));
+            }
+            if (req.contains("paper_slippage_bps")) {
+                cfg_.paperSlippageBps = std::max(0.0, req.at("paper_slippage_bps").asDouble(cfg_.paperSlippageBps));
+            }
+            if (req.contains("include_tsx")) {
+                cfg_.includeTsx = req.at("include_tsx").asBool(cfg_.includeTsx);
+            }
+
+            auto overridePath = std::filesystem::path(cfg_.resolvedDataDir()) / "risk_config.json";
+            std::error_code ec;
+            std::filesystem::create_directories(overridePath.parent_path(), ec);
+            JsonValue saved;
+            saved["max_pct_per_stock"] = cfg_.maxPctPerStock;
+            saved["min_order_dollars"] = cfg_.minOrderDollars;
+            saved["max_hold_hours"] = cfg_.maxHoldHours;
+            saved["paper_slippage_bps"] = cfg_.paperSlippageBps;
+            saved["include_tsx"] = cfg_.includeTsx;
+            std::ofstream outFile(overridePath, std::ios::trunc);
+            if (outFile.is_open()) {
+                outFile << saved.dump(true) << "\n";
+            }
+
+            logger_.info("risk-config", "Updated risk guardrails");
+            saved["ok"] = true;
+            return {200, saved.dump(false)};
+        } catch (const std::exception& ex) {
+            return {400, std::string("{\"ok\":false,\"error\":\"") +
+                             JsonValue::escapeString(ex.what()) + "\"}"};
+        }
+    }
+
+    if (method == "POST" && path == "/config/llm") {
+        try {
+            JsonValue req = JsonValue::parse(body);
+            if (req.contains("agy_enabled")) cfg_.agyEnabled = req.at("agy_enabled").asBool(cfg_.agyEnabled);
+            if (req.contains("agy_path")) cfg_.agyPath = req.at("agy_path").asString();
+            if (req.contains("claude_enabled")) cfg_.claudeEnabled = req.at("claude_enabled").asBool(cfg_.claudeEnabled);
+            if (req.contains("claude_path")) cfg_.claudePath = req.at("claude_path").asString();
+            if (req.contains("llm_mode")) cfg_.llmMode = req.at("llm_mode").asString();
+            if (req.contains("primary_provider")) cfg_.primaryProvider = req.at("primary_provider").asString();
+
+            cfg_.enabledProviders.clear();
+            if (cfg_.agyEnabled) cfg_.enabledProviders.push_back("agy");
+            if (cfg_.claudeEnabled) cfg_.enabledProviders.push_back("claude");
+
+            // Persist local override file under data_dir so restarts preserve UI settings
+            auto overridePath = std::filesystem::path(cfg_.resolvedDataDir()) / "llm_config.json";
+            std::error_code ec;
+            std::filesystem::create_directories(overridePath.parent_path(), ec);
+            JsonValue saved;
+            saved["agy_enabled"] = cfg_.agyEnabled;
+            saved["agy_path"] = cfg_.agyPath;
+            saved["claude_enabled"] = cfg_.claudeEnabled;
+            saved["claude_path"] = cfg_.claudePath;
+            saved["llm_mode"] = cfg_.llmMode;
+            saved["primary_provider"] = cfg_.primaryProvider;
+            std::ofstream outFile(overridePath, std::ios::trunc);
+            if (outFile.is_open()) {
+                outFile << saved.dump(true) << "\n";
+            }
+
+            logger_.info("llm-config", "Updated local CLI LLM settings (agy=" +
+                                       std::string(cfg_.agyEnabled ? "on" : "off") +
+                                       ", claude=" + std::string(cfg_.claudeEnabled ? "on" : "off") + ")");
+
+            JsonValue out;
+            out["ok"] = true;
+            out["agy_enabled"] = cfg_.agyEnabled;
+            out["agy_path"] = cfg_.agyPath;
+            out["agy_found"] = CliLlmClient::binaryExists(cfg_.agyPath);
+            out["agy_resolved_path"] = CliLlmClient::resolveBinaryPath(cfg_.agyPath);
+            out["claude_enabled"] = cfg_.claudeEnabled;
+            out["claude_path"] = cfg_.claudePath;
+            out["claude_found"] = CliLlmClient::binaryExists(cfg_.claudePath);
+            out["claude_resolved_path"] = CliLlmClient::resolveBinaryPath(cfg_.claudePath);
+            out["llm_mode"] = cfg_.llmMode;
+            out["primary_provider"] = cfg_.primaryProvider;
+            return {200, out.dump(false)};
+        } catch (const std::exception& ex) {
+            return {400, std::string("{\"ok\":false,\"error\":\"") +
+                             JsonValue::escapeString(ex.what()) + "\"}"};
+        }
+    }
+
+    if (method == "GET" && path == "/secrets/status") {
+        // Strictly returns set/missing — NEVER secret values.
+        JsonValue out;
+        out["backend"] = secrets_.backendName();
+        JsonValue keys;
+        keys["GEMINI_API_KEY"] = secrets_.hasSecret("GEMINI_API_KEY") ? "set" : "missing";
+        keys["ANTHROPIC_API_KEY"] = secrets_.hasSecret("ANTHROPIC_API_KEY") ? "set" : "missing";
+        out["keys"] = std::move(keys);
+        return {200, out.dump(false)};
+    }
+
+    if (method == "POST" && path == "/secrets") {
+        try {
+            JsonValue req = JsonValue::parse(body);
+            const std::string& key = req.at("key").asString();
+            const std::string& val = req.at("value").asString();
+            if (!isAllowedSecretKey(key) || val.empty()) {
+                return {400, "{\"ok\":false,\"error\":\"Invalid secret key or empty value\"}"};
+            }
+            bool saved = secrets_.setSecret(key, val);
+            logger_.info("secrets", "Updated secret status for key=" + key);
+            JsonValue out;
+            out["ok"] = saved;
+            out["key"] = key;
+            out["status"] = saved ? "set" : "error";
+            return {saved ? 200 : 500, out.dump(false)};
+        } catch (const std::exception& ex) {
+            return {400, std::string("{\"ok\":false,\"error\":\"") +
+                             JsonValue::escapeString(ex.what()) + "\"}"};
+        }
+    }
+
+    if (method == "GET" && path == "/logs") {
+        JsonValue::Array arr;
+        for (const auto& line : tailFileLines(logger_.logFilePath(), 200)) {
+            arr.emplace_back(line);
+        }
+        return {200, JsonValue(std::move(arr)).dump(false)};
+    }
+
+    if (method == "POST" && path == "/logs/clear") {
+        std::ofstream out(logger_.logFilePath(), std::ios::trunc);
+        out.close();
+        return {200, "{\"ok\":true}"};
+    }
+
+    if (method == "POST" && path == "/daemon/pause") {
+        paused_.store(true);
+        logger_.info("daemon", "Daemon paused via local API");
+        return {200, "{\"ok\":true,\"paused\":true}"};
+    }
+
+    if (method == "POST" && path == "/daemon/resume") {
+        paused_.store(false);
+        logger_.info("daemon", "Daemon resumed via local API");
+        return {200, "{\"ok\":true,\"paused\":false}"};
+    }
+
+    return {404, "{\"error\":\"not found\"}"};
+}
+
+void LocalApiServer::serveUnixSocket(const std::string& socketPath, std::atomic<bool>& stopFlag) {
+    std::filesystem::path sp(socketPath);
+    if (sp.has_parent_path()) {
+        std::error_code ec;
+        std::filesystem::create_directories(sp.parent_path(), ec);
+    }
+    ::unlink(socketPath.c_str());
+
+    int serverFd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (serverFd < 0) {
+        logger_.error("api", "Failed to create Unix socket: " + std::string(std::strerror(errno)));
+        return;
+    }
+
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    if (socketPath.size() >= sizeof(addr.sun_path)) {
+        logger_.error("api", "Socket path too long: " + socketPath);
+        ::close(serverFd);
+        return;
+    }
+    std::strncpy(addr.sun_path, socketPath.c_str(), sizeof(addr.sun_path) - 1);
+
+    if (::bind(serverFd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+        logger_.error("api", "Failed to bind Unix socket: " + std::string(std::strerror(errno)));
+        ::close(serverFd);
+        return;
+    }
+    ::chmod(socketPath.c_str(), S_IRUSR | S_IWUSR);
+    if (::listen(serverFd, 16) < 0) {
+        logger_.error("api", "Failed to listen on Unix socket");
+        ::close(serverFd);
+        return;
+    }
+
+    logger_.info("api", "LocalApiServer listening on " + socketPath);
+
+    while (!stopFlag.load()) {
+        pollfd pfd{serverFd, POLLIN, 0};
+        int pr = ::poll(&pfd, 1, 250);
+        if (pr <= 0) continue;
+
+        int clientFd = ::accept(serverFd, nullptr, nullptr);
+        if (clientFd < 0) continue;
+
+        std::array<char, 8192> buf{};
+        ssize_t n = ::read(clientFd, buf.data(), buf.size() - 1);
+        if (n > 0) {
+            std::string raw(buf.data(), static_cast<size_t>(n));
+            std::istringstream iss(raw);
+            std::string method, path;
+            iss >> method >> path;
+
+            std::string body;
+            size_t headerEnd = raw.find("\r\n\r\n");
+            if (headerEnd != std::string::npos) {
+                body = raw.substr(headerEnd + 4);
+            }
+
+            ApiResponse resp = handleRequest(method, path, body);
+            std::string statusText = resp.statusCode == 200 ? "OK" :
+                                     resp.statusCode == 400 ? "Bad Request" :
+                                     resp.statusCode == 404 ? "Not Found" : "Error";
+            std::ostringstream http;
+            http << "HTTP/1.1 " << resp.statusCode << " " << statusText << "\r\n"
+                 << "Content-Type: application/json\r\n"
+                 << "Content-Length: " << resp.jsonBody.size() << "\r\n"
+                 << "Connection: close\r\n\r\n"
+                 << resp.jsonBody;
+            const std::string reply = http.str();
+            (void)::write(clientFd, reply.data(), reply.size());
+        }
+        ::close(clientFd);
+    }
+
+    ::close(serverFd);
+    ::unlink(socketPath.c_str());
+}
+
+}  // namespace quantariat

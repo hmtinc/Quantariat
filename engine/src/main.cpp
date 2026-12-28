@@ -1,0 +1,602 @@
+#include "algos/AlgoRegistry.hpp"
+#include "algos/AlgoRunner.hpp"
+#include "algos/RRuntimeCheck.hpp"
+#include "backtest/ValidationReport.hpp"
+#include "broker/BrokerReconciler.hpp"
+#include "broker/PaperBroker.hpp"
+#include "core/Clock.hpp"
+#include "core/Config.hpp"
+#include "core/Logger.hpp"
+#include "core/SecretsStore.hpp"
+#include "daemon/LocalApiServer.hpp"
+#include "daemon/ProcessRunner.hpp"
+#include "daemon/Scheduler.hpp"
+#include "data/NewsSources.hpp"
+#include "data/UniverseManager.hpp"
+#include "data/YahooSource.hpp"
+#include "llm/CliLlmClient.hpp"
+#include "llm/LlmGate.hpp"
+#include "publish/GitSitePublisher.hpp"
+#include "signal/RiskGuardrails.hpp"
+#include "signal/SignalCombiner.hpp"
+#include "storage/Repositories.hpp"
+#include "storage/SqliteDatabase.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <csignal>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <map>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+constexpr const char* kVersion = "0.3.0-phase3";
+std::atomic<bool> gStopDaemon{false};
+
+void handleSignal(int) {
+    gStopDaemon.store(true);
+}
+
+void printUsage() {
+    std::cout << "Quantariat Engine (" << kVersion << ")\n\n"
+              << "Usage: quantariat <command> [options]\n\n"
+              << "Commands:\n"
+              << "  status        Verify Rscript, initialize SQLite DB, and print status\n"
+              << "  scan          Run tiered market scan & R algos (--tier=1|2|3)\n"
+              << "  daemon        Run supervisor loop & LocalApiServer on Unix socket\n"
+              << "  llm-gate      Run batched LLM decision gate (Phase 5)\n"
+              << "  sync-broker   Reconcile ledger with active broker (Phase 7)\n"
+              << "  publish       Build & push hourly static JSON snapshot (Phase 6)\n"
+              << "  backtest      Run historical point-in-time backtest (later phase)\n\n"
+              << "Global options:\n"
+              << "  --config <path>   Path to TOML config file (default: configs/default.toml)\n"
+              << "  --data-dir <path> Override runtime data directory\n"
+              << "  --rscript <path>  Override Rscript executable path\n"
+              << "  --tier <1|2|3>    Scan tier (default: 1)\n"
+              << "  --json            Output JSON (supported by 'status')\n"
+              << "  -h, --help        Show this help message\n";
+}
+
+struct CliArgs {
+    std::string command;
+    std::string configPath;
+    std::string dataDirOverride;
+    std::string rscriptOverride;
+    int tier = 1;
+    bool json = false;
+    bool help = false;
+    std::vector<std::string> extras;
+};
+
+CliArgs parseArgs(int argc, char* argv[]) {
+    CliArgs args;
+    for (int i = 1; i < argc; ++i) {
+        std::string tok = argv[i];
+        if (tok == "-h" || tok == "--help") {
+            args.help = true;
+        } else if (tok == "--json") {
+            args.json = true;
+        } else if (tok == "--config" && i + 1 < argc) {
+            args.configPath = argv[++i];
+        } else if (tok == "--data-dir" && i + 1 < argc) {
+            args.dataDirOverride = argv[++i];
+        } else if (tok == "--rscript" && i + 1 < argc) {
+            args.rscriptOverride = argv[++i];
+        } else if (tok == "--tier" && i + 1 < argc) {
+            args.tier = std::stoi(argv[++i]);
+        } else if (tok.rfind("--tier=", 0) == 0) {
+            args.tier = std::stoi(tok.substr(7));
+        } else if (args.command.empty()) {
+            args.command = tok;
+        } else {
+            args.extras.push_back(tok);
+        }
+    }
+    return args;
+}
+
+std::string jsonEscape(const std::string& input) {
+    std::string out;
+    out.reserve(input.size());
+    for (char c : input) {
+        if (c == '"') out += "\\\"";
+        else if (c == '\\') out += "\\\\";
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\t') out += "\\t";
+        else out += c;
+    }
+    return out;
+}
+
+quantariat::TickerTier tierFromInt(int tier) {
+    if (tier == 1) return quantariat::TickerTier::Hot;
+    if (tier == 2) return quantariat::TickerTier::Warm;
+    return quantariat::TickerTier::Cold;
+}
+
+int runStatus(const quantariat::Config& cfg,
+              quantariat::Logger& logger,
+              bool asJson) {
+    auto rCheck = quantariat::RRuntimeCheck::verifyOrDie(cfg.rscriptPath);
+    logger.info("r-check", "Verified " + rCheck.version);
+
+    quantariat::SqliteDatabase db(cfg.databasePath());
+    db.initSchema(cfg.startingCash, cfg.activeBrokerMode);
+    auto summary = db.summary();
+    logger.info("storage", "SQLite schema ready at " + db.path());
+
+    quantariat::SecretsStore secrets;
+    const bool hasGemini = secrets.hasSecret("GEMINI_API_KEY");
+    const bool hasClaude = secrets.hasSecret("ANTHROPIC_API_KEY");
+
+    if (asJson) {
+        std::cout << "{\n"
+                  << "  \"version\": \"" << kVersion << "\",\n"
+                  << "  \"config_path\": \"" << jsonEscape(cfg.loadedFrom) << "\",\n"
+                  << "  \"data_dir\": \"" << jsonEscape(cfg.resolvedDataDir()) << "\",\n"
+                  << "  \"database_path\": \"" << jsonEscape(db.path()) << "\",\n"
+                  << "  \"log_file\": \"" << jsonEscape(logger.logFilePath()) << "\",\n"
+                  << "  \"rscript\": {\"ok\": true, \"path\": \"" << jsonEscape(rCheck.path)
+                  << "\", \"version\": \"" << jsonEscape(rCheck.version) << "\"},\n"
+                  << "  \"broker_mode\": \"" << jsonEscape(summary.ledger.activeMode) << "\",\n"
+                  << "  \"cash_available\": " << std::fixed << std::setprecision(2) << summary.ledger.cashAvailable << ",\n"
+                  << "  \"equity_total\": " << std::fixed << std::setprecision(2) << summary.ledger.equityTotal << ",\n"
+                  << "  \"secrets\": {\"gemini_api_key\": \"" << (hasGemini ? "set" : "missing")
+                  << "\", \"anthropic_api_key\": \"" << (hasClaude ? "set" : "missing") << "\"},\n"
+                  << "  \"counts\": {\n"
+                  << "    \"universe\": " << summary.universeCount << ",\n"
+                  << "    \"bars\": " << summary.barCount << ",\n"
+                  << "    \"news\": " << summary.newsCount << ",\n"
+                  << "    \"evaluations\": " << summary.evaluationCount << ",\n"
+                  << "    \"llm_runs\": " << summary.llmRunCount << ",\n"
+                  << "    \"open_positions\": " << summary.openPositionCount << ",\n"
+                  << "    \"trades\": " << summary.tradeCount << ",\n"
+                  << "    \"jobs\": " << summary.jobCount << "\n"
+                  << "  }\n"
+                  << "}\n";
+        return 0;
+    }
+
+    std::cout << "Quantariat Engine Status (" << kVersion << ")\n"
+              << "  Config:        " << cfg.loadedFrom << "\n"
+              << "  Data dir:      " << cfg.resolvedDataDir() << "\n"
+              << "  Database:      " << db.path() << "\n"
+              << "  Log file:      " << logger.logFilePath() << "\n"
+              << "  Rscript:       OK — " << rCheck.version << "\n"
+              << "  Broker mode:   " << summary.ledger.activeMode << "\n"
+              << "  Cash / Equity: $" << std::fixed << std::setprecision(2)
+              << summary.ledger.cashAvailable << " / $" << summary.ledger.equityTotal << "\n"
+              << "  Guardrails:    max " << std::setprecision(0) << (cfg.maxPctPerStock * 100.0)
+              << "%/stock, min $" << std::setprecision(2) << cfg.minOrderDollars
+              << ", max hold " << cfg.maxHoldHours << "h\n"
+              << "  LLM gate:      mode=" << cfg.llmMode
+              << ", primary=" << cfg.primaryProvider << "\n"
+              << "  Secrets:       backend=" << secrets.backendName() << "\n"
+              << "                 GEMINI_API_KEY=" << (hasGemini ? "set" : "missing")
+              << ", ANTHROPIC_API_KEY=" << (hasClaude ? "set" : "missing") << "\n"
+              << "  DB counts:     universe=" << summary.universeCount
+              << " bars=" << summary.barCount
+              << " news=" << summary.newsCount
+              << " evals=" << summary.evaluationCount
+              << " llm_runs=" << summary.llmRunCount
+              << " open_pos=" << summary.openPositionCount
+              << " trades=" << summary.tradeCount
+              << " jobs=" << summary.jobCount << "\n";
+    return 0;
+}
+
+int runScan(const quantariat::Config& cfg,
+            quantariat::Logger& logger,
+            int tierNum) {
+    auto rCheck = quantariat::RRuntimeCheck::verifyOrDie(cfg.rscriptPath);
+    logger.info("scan", "Starting tier " + std::to_string(tierNum) + " scan; " + rCheck.version);
+
+    quantariat::SqliteDatabase db(cfg.databasePath());
+    db.initSchema(cfg.startingCash, cfg.activeBrokerMode);
+
+    quantariat::UniverseRepo uRepo(db);
+    quantariat::BarRepo bRepo(db);
+    quantariat::EvalRepo eRepo(db);
+
+    if (db.countRows("universe") == 0) {
+        auto seed = quantariat::UniverseManager::seedBaselineUniverse(cfg.includeTsx);
+        for (const auto& entry : seed) {
+            uRepo.upsert(entry);
+        }
+        logger.info("universe", "Seeded baseline universe: " + std::to_string(seed.size()) + " tickers");
+    }
+
+    auto tier = tierFromInt(tierNum);
+    auto tickers = uRepo.listByTier(tier, tierNum == 1 ? cfg.tier1Max : cfg.tier2Max);
+    quantariat::YahooSource yahoo(2.0, 2);
+
+    std::vector<quantariat::AlgoBatchItem> batch;
+    const int64_t now = quantariat::nowUnixSeconds();
+    for (auto& entry : tickers) {
+        auto bars = yahoo.fetchBars(entry.ticker, "1d", now - 120LL * 86400LL);
+        if (!bars.empty()) {
+            bRepo.upsertBatch(entry.ticker, "1d", bars);
+            entry.lastPolledAt = now;
+            uRepo.upsert(entry);
+            batch.push_back({entry.ticker, "1d", std::move(bars)});
+        }
+    }
+
+    if (batch.empty()) {
+        std::cout << "quantariat scan --tier=" << tierNum
+                  << ": no bar data fetched (check network access or cached DB).\n";
+        return 0;
+    }
+
+    auto algos = quantariat::AlgoRegistry::scanFolder(cfg.algosDir);
+    quantariat::AlgoRunner runner(cfg.rscriptPath);
+    std::map<std::string, std::vector<quantariat::AlgoResult>> byTicker;
+    std::map<std::string, double> weights;
+
+    for (const auto& algo : algos) {
+        if (!algo.enabled) continue;
+        weights[algo.id] = algo.weight;
+        auto results = runner.runBatch(algo, batch);
+        for (const auto& res : results) {
+            eRepo.insert(res.ticker, now, res.algoId, res.score, res.confidence,
+                         res.side, 0.0,
+                         res.diagnostics.count("gkyz_vol") ? res.diagnostics.at("gkyz_vol") : 0.0,
+                         res.diagnostics.count("ou_half_life") ? res.diagnostics.at("ou_half_life") : 0.0,
+                         res.diagnostics.count("amihud_shock") ? res.diagnostics.at("amihud_shock") : 0.0,
+                         res.diagnostics.count("perm_entropy") ? res.diagnostics.at("perm_entropy") : 0.0,
+                         res.note);
+            byTicker[res.ticker].push_back(res);
+        }
+    }
+
+    quantariat::CombinerConfig combCfg;
+    combCfg.consensusMinPct = cfg.consensusMinPct;
+    quantariat::SignalCombiner combiner(combCfg);
+
+    std::cout << "Scan tier " << tierNum << " shortlist (" << byTicker.size() << " tickers):\n";
+    for (const auto& [ticker, results] : byTicker) {
+        auto combined = combiner.combine(ticker, results, weights);
+        std::ostringstream noteOss;
+        int parts = 0;
+        if (combined.gkyzVol > 0.0) {
+            noteOss << "gkyz=" << std::fixed << std::setprecision(1) << (combined.gkyzVol * 100.0) << "%";
+            ++parts;
+        }
+        if (combined.ouHalfLife > 0.0 && combined.ouHalfLife < 900.0) {
+            if (parts++) noteOss << " • ";
+            noteOss << "ou_hl=" << std::fixed << std::setprecision(1) << combined.ouHalfLife;
+        }
+        if (combined.amihudShock > 0.0) {
+            if (parts++) noteOss << " • ";
+            noteOss << "amihud=" << std::fixed << std::setprecision(1) << combined.amihudShock << "x";
+        }
+        if (combined.permEntropy > 0.0) {
+            if (parts++) noteOss << " • ";
+            noteOss << "pe=" << std::fixed << std::setprecision(2) << combined.permEntropy;
+        }
+        std::string note = noteOss.str();
+        if (note.empty()) {
+            note = std::to_string(results.size()) + " algo(s) scored";
+        }
+        eRepo.insert(ticker, now, "combined", combined.score, 0.0, combined.verdict,
+                     combined.consensus, combined.gkyzVol, combined.ouHalfLife,
+                     combined.amihudShock, combined.permEntropy, note);
+        std::cout << "  " << std::left << std::setw(10) << ticker
+                  << " score=" << std::right << std::setw(7) << std::fixed << std::setprecision(1) << combined.score
+                  << " consensus=" << std::setw(4) << std::setprecision(0) << (combined.consensus * 100.0) << "%"
+                  << " verdict=" << combined.verdict << "\n";
+    }
+    return 0;
+}
+
+int runDaemon(quantariat::Config& cfg,
+              quantariat::Logger& logger,
+              const std::string& selfBinary) {
+    auto rCheck = quantariat::RRuntimeCheck::verifyOrDie(cfg.rscriptPath);
+    logger.info("daemon", "Starting daemon (" + std::string(kVersion) + "); " + rCheck.version);
+
+    quantariat::SqliteDatabase db(cfg.databasePath());
+    db.initSchema(cfg.startingCash, cfg.activeBrokerMode);
+    // Clean up any orphaned 'running' job rows left over from a previous daemon instance.
+    db.exec("UPDATE jobs SET status='killed', exit_code=-1, "
+            "summary=CASE WHEN summary='' THEN 'Interrupted by daemon restart' ELSE summary END "
+            "WHERE status='running';");
+    quantariat::SecretsStore secrets;
+    quantariat::JobRepo jobRepo(db);
+    quantariat::ProcessRunner runner(selfBinary);
+    quantariat::Scheduler scheduler;
+
+    scheduler.registerJob({"scan-tier1", "scan", {"--tier=1"}, cfg.tier1IntervalSec, true, 0});
+    scheduler.registerJob({"scan-tier2", "scan", {"--tier=2"}, cfg.tier2IntervalSec, true, 0});
+    scheduler.registerJob({"llm-gate", "llm-gate", {}, cfg.tier2IntervalSec, false, 0});
+    scheduler.registerJob({"publish", "publish", {}, cfg.publishIntervalSec, cfg.publishEnabled, 0});
+
+    std::atomic<bool> paused{false};
+    gStopDaemon.store(false);
+    std::signal(SIGINT, handleSignal);
+    std::signal(SIGTERM, handleSignal);
+
+    std::map<int, int64_t> pidToJobRowId;
+    std::map<int, std::string> pidToTickersSummary;
+    std::map<int, std::string> pidToLogPath;
+
+    auto describeJobTickers = [&](const std::string& jobId) -> std::string {
+        quantariat::UniverseRepo uRepo(db);
+        int tierNum = (jobId == "scan-tier1") ? 1 : (jobId == "scan-tier2") ? 2 : 0;
+        if (tierNum == 0) return jobId;
+        auto entries = uRepo.listByTier(tierFromInt(tierNum), tierNum == 1 ? cfg.tier1Max : cfg.tier2Max);
+        if (entries.empty()) return "No active tickers in tier " + std::to_string(tierNum);
+        std::ostringstream oss;
+        oss << entries.size() << " tickers: ";
+        const size_t showMax = 10;
+        for (size_t i = 0; i < entries.size() && i < showMax; ++i) {
+            if (i > 0) oss << ", ";
+            oss << entries[i].ticker;
+        }
+        if (entries.size() > showMax) {
+            oss << " (+" << (entries.size() - showMax) << " more)";
+        }
+        return oss.str();
+    };
+
+    auto runJobFn = [&](const std::string& jobId) -> bool {
+        for (const auto& spec : scheduler.jobs()) {
+            if (spec.id == jobId) {
+                std::vector<std::string> args = spec.args;
+                if (!cfg.loadedFrom.empty() && cfg.loadedFrom[0] != '<') {
+                    args.push_back("--config");
+                    args.push_back(cfg.loadedFrom);
+                }
+                args.push_back("--data-dir");
+                args.push_back(cfg.resolvedDataDir());
+                const std::string tickersSummary = describeJobTickers(spec.id);
+                const int64_t startTs = quantariat::nowUnixSeconds();
+                const std::string jobLogPath =
+                    (std::filesystem::path(cfg.logsDir()) / "jobs" /
+                     (spec.id + "_" + std::to_string(startTs) + ".log")).string();
+                int pid = runner.spawnSelf(spec.id, spec.subcommand, args, jobLogPath);
+                if (pid > 0) {
+                    int64_t rowId = jobRepo.startJob(spec.id, pid, startTs,
+                                                     "Analyzing " + tickersSummary);
+                    pidToJobRowId[pid] = rowId;
+                    pidToTickersSummary[pid] = tickersSummary;
+                    pidToLogPath[pid] = jobLogPath;
+                    scheduler.markRun(spec.id, startTs);
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    auto killJobFn = [&](int pid) -> bool {
+        if (runner.killProcess(pid)) {
+            return true;
+        }
+        // If PID is already gone / stale from a previous run, clean up its DB row instead of 400.
+        if (pid > 0 && ::kill(static_cast<pid_t>(pid), 0) != 0) {
+            db.exec("UPDATE jobs SET status='killed', exit_code=-1, finished_at=" +
+                    std::to_string(quantariat::nowUnixSeconds()) +
+                    ", summary='Cleared stale/finished job' WHERE pid=" +
+                    std::to_string(pid) + " AND status='running';");
+            return true;
+        }
+        return false;
+    };
+
+    auto jobLogFn = [&](int pid) -> std::string {
+        auto it = pidToLogPath.find(pid);
+        if (it == pidToLogPath.end()) return "";
+        std::ifstream in(it->second);
+        if (!in.is_open()) return "";
+        std::ostringstream oss;
+        oss << in.rdbuf();
+        std::string content = oss.str();
+        constexpr size_t kMaxBytes = 32768;
+        if (content.size() > kMaxBytes) {
+            return content.substr(content.size() - kMaxBytes);
+        }
+        return content;
+    };
+
+    quantariat::LocalApiServer api(cfg, db, secrets, logger, paused, runJobFn, killJobFn, jobLogFn);
+    const std::string sockPath = quantariat::LocalApiServer::defaultSocketPath(cfg);
+
+    std::thread apiThread([&]() {
+        api.serveUnixSocket(sockPath, gStopDaemon);
+    });
+
+    std::cout << "quantariat daemon running. Socket: " << sockPath << "\n";
+    while (!gStopDaemon.load()) {
+        auto finished = runner.reapFinished();
+        for (const auto& f : finished) {
+            std::string statusStr = f.killed ? "killed" : (f.exitCode == 0 ? "ok" : "error");
+            std::string tSum = pidToTickersSummary.count(f.pid) ? pidToTickersSummary[f.pid] : "";
+            std::string doneMsg = (f.killed ? "Killed — " : (f.exitCode == 0 ? "Completed — " : "Failed (exit " + std::to_string(f.exitCode) + ") — ")) + tSum;
+            if (pidToJobRowId.count(f.pid)) {
+                jobRepo.finishJob(pidToJobRowId[f.pid], quantariat::nowUnixSeconds(),
+                                  f.exitCode, statusStr, doneMsg);
+                pidToJobRowId.erase(f.pid);
+            }
+            pidToTickersSummary.erase(f.pid);
+            logger.info("daemon", "Job " + f.jobId + " pid=" + std::to_string(f.pid) +
+                                  " exited code=" + std::to_string(f.exitCode));
+        }
+        if (!paused.load()) {
+            for (const auto& due : scheduler.dueJobs(quantariat::nowUnixSeconds())) {
+                // Skip automatic spawns if job already running
+                bool running = false;
+                for (const auto& ap : runner.listActive()) {
+                    if (ap.jobId == due.id) running = true;
+                }
+                if (!running) {
+                    runJobFn(due.id);
+                }
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+
+    if (apiThread.joinable()) apiThread.join();
+    logger.info("daemon", "Daemon stopped cleanly");
+    return 0;
+}
+
+int runLlmGate(const quantariat::Config& cfg, quantariat::Logger& logger) {
+    quantariat::RRuntimeCheck::verifyOrDie(cfg.rscriptPath);
+    quantariat::SqliteDatabase db(cfg.databasePath());
+    db.initSchema(cfg.startingCash, cfg.activeBrokerMode);
+
+    quantariat::EvalRepo eRepo(db);
+    quantariat::NewsRepo nRepo(db);
+    quantariat::LedgerRepo lRepo(db);
+    quantariat::LlmAuditRepo aRepo(db);
+
+    auto shortlist = eRepo.listLatestCombined(15);
+    if (shortlist.empty()) {
+        std::cout << "quantariat llm-gate: no shortlisted evaluations yet. Run 'quantariat scan' first.\n";
+        return 0;
+    }
+
+    std::map<std::string, std::vector<quantariat::Headline>> newsByTicker;
+    for (const auto& e : shortlist) {
+        newsByTicker[e.ticker] = nRepo.listRecent(e.ticker, 5);
+    }
+
+    std::vector<std::shared_ptr<quantariat::ILlmClient>> clients;
+    if (cfg.agyEnabled) {
+        clients.push_back(std::make_shared<quantariat::CliLlmClient>("agy", cfg.agyPath));
+    }
+    if (cfg.claudeEnabled) {
+        clients.push_back(std::make_shared<quantariat::CliLlmClient>("claude", cfg.claudePath));
+    }
+    if (clients.empty()) {
+        std::cerr << "[ERROR] No LLM CLI provider enabled. Enable agy or claude in LLM Gate settings.\n";
+        return 1;
+    }
+
+    quantariat::LlmGate gate(cfg.llmMode, clients, &aRepo);
+    auto res = gate.evaluateShortlist(shortlist, newsByTicker, lRepo.getState(), lRepo.listOpenPositions());
+    logger.info("llm-gate", "Completed run id=" + std::to_string(res.auditRunId) +
+                            " proposals=" + std::to_string(res.proposals.size()));
+
+    std::cout << "=== INPUT SHORTLIST (" << shortlist.size() << " tickers) ===\n";
+    for (const auto& e : shortlist) {
+        std::cout << "  " << e.ticker << " score=" << std::fixed << std::setprecision(1) << e.score
+                  << " verdict=" << e.verdict << " (" << e.note << ")\n";
+    }
+    std::cout << "\n=== PROVIDER RESPONSES ===\n";
+    for (const auto& r : res.rawResponses) {
+        std::cout << "[" << r.provider << "] ok=" << (r.ok ? "true" : "false") << "\n";
+        if (!r.ok && !r.error.empty()) {
+            std::cout << "ERROR: " << r.error << "\n";
+        } else if (!r.text.empty()) {
+            std::cout << r.text << "\n";
+        }
+    }
+    std::cout << "\nquantariat llm-gate (mode=" << cfg.llmMode
+              << ", audit_id=" << res.auditRunId << "): "
+              << res.proposals.size() << " approved proposal(s)\n";
+    for (const auto& p : res.proposals) {
+        std::cout << "  " << p.side << " " << p.ticker
+                  << " $" << std::fixed << std::setprecision(2) << p.targetDollars
+                  << " — " << p.reason << "\n";
+    }
+    return 0;
+}
+
+int runPublish(const quantariat::Config& cfg, quantariat::Logger& logger, bool dryRun) {
+    quantariat::SqliteDatabase db(cfg.databasePath());
+    db.initSchema(cfg.startingCash, cfg.activeBrokerMode);
+    quantariat::GitSitePublisher publisher;
+    auto res = publisher.publishSnapshot(db, cfg, dryRun);
+    logger.info("publish", res.message);
+    std::cout << "quantariat publish: " << res.message << "\n";
+    return res.ok ? 0 : 1;
+}
+
+int runSyncBroker(const quantariat::Config& cfg, quantariat::Logger& logger) {
+    quantariat::SqliteDatabase db(cfg.databasePath());
+    db.initSchema(cfg.startingCash, cfg.activeBrokerMode);
+    quantariat::LedgerRepo lRepo(db);
+    auto state = lRepo.getState();
+    auto report = quantariat::BrokerReconciler::syncDaily(
+        lRepo, state.cashAvailable, quantariat::nowUnixSeconds());
+    logger.info("sync-broker", report.note);
+    std::cout << "quantariat sync-broker (" << state.activeMode << "): " << report.note << "\n";
+    return report.ok ? 0 : 1;
+}
+
+int runBacktestSummary(const quantariat::Config& cfg, quantariat::Logger& logger) {
+    quantariat::SqliteDatabase db(cfg.databasePath());
+    db.initSchema(cfg.startingCash, cfg.activeBrokerMode);
+    quantariat::LedgerRepo lRepo(db);
+    auto trades = lRepo.listRecentTrades(5000);
+    std::reverse(trades.begin(), trades.end());  // oldest first for FIFO PnL
+    auto summary = quantariat::ValidationReport::compute(trades);
+    std::string text = quantariat::ValidationReport::formatText(summary);
+    logger.info("backtest", "Computed validation summary over " + std::to_string(trades.size()) + " fills");
+    std::cout << text;
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char* argv[]) {
+    try {
+        CliArgs args = parseArgs(argc, argv);
+        if (args.help || args.command.empty()) {
+            printUsage();
+            return args.help ? 0 : 1;
+        }
+
+        quantariat::Config cfg = quantariat::Config::loadDefault(args.configPath);
+        if (!args.dataDirOverride.empty()) {
+            cfg.dataDir = args.dataDirOverride;
+        }
+        if (!args.rscriptOverride.empty()) {
+            cfg.rscriptPath = args.rscriptOverride;
+        }
+
+        quantariat::Logger logger(cfg.logsDir(), quantariat::Logger::parseLevel(cfg.logLevel));
+
+        if (args.command == "status") {
+            return runStatus(cfg, logger, args.json);
+        }
+        if (args.command == "scan") {
+            return runScan(cfg, logger, args.tier);
+        }
+        if (args.command == "daemon") {
+            return runDaemon(cfg, logger, argv[0]);
+        }
+        if (args.command == "llm-gate") {
+            return runLlmGate(cfg, logger);
+        }
+        if (args.command == "sync-broker") {
+            return runSyncBroker(cfg, logger);
+        }
+        if (args.command == "publish") {
+            bool dryRun = std::find(args.extras.begin(), args.extras.end(), "--dry-run") != args.extras.end();
+            return runPublish(cfg, logger, dryRun);
+        }
+        if (args.command == "backtest") {
+            return runBacktestSummary(cfg, logger);
+        }
+
+        std::cerr << "Unknown command: " << args.command << "\n\n";
+        printUsage();
+        return 1;
+    } catch (const std::exception& ex) {
+        std::cerr << "[ERROR] " << ex.what() << "\n";
+        return 1;
+    }
+}

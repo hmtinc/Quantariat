@@ -1,0 +1,218 @@
+import Foundation
+
+public enum DaemonClientError: Error, LocalizedError {
+    case socketCreateFailed
+    case connectFailed(String)
+    case invalidResponse
+    case httpError(Int, String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .socketCreateFailed:
+            return "Failed to create Unix domain socket"
+        case .connectFailed(let path):
+            return "Daemon not reachable at \(path)"
+        case .invalidResponse:
+            return "Invalid HTTP response from daemon"
+        case .httpError(let code, let body):
+            return "Daemon returned HTTP \(code): \(body)"
+        }
+    }
+}
+
+public struct DaemonClient: Sendable {
+    public let socketPath: String
+
+    public static var defaultSocketPath: String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return "\(home)/Library/Application Support/Quantariat/quantariat.sock"
+    }
+
+    public init(socketPath: String = DaemonClient.defaultSocketPath) {
+        self.socketPath = socketPath
+    }
+
+    public func request(method: String, path: String, body: Data? = nil) throws -> (Int, Data) {
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw DaemonClientError.socketCreateFailed }
+        defer { Darwin.close(fd) }
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(socketPath.utf8)
+        guard bytes.count < MemoryLayout.size(ofValue: addr.sun_path) else {
+            throw DaemonClientError.connectFailed(socketPath)
+        }
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            for (idx, b) in bytes.enumerated() {
+                raw[idx] = b
+            }
+            raw[bytes.count] = 0
+        }
+
+        let connectRes = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard connectRes == 0 else {
+            throw DaemonClientError.connectFailed(socketPath)
+        }
+
+        let payload = body ?? Data()
+        var header = "\(method) \(path) HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+        if !payload.isEmpty {
+            header += "Content-Type: application/json\r\nContent-Length: \(payload.count)\r\n"
+        }
+        header += "\r\n"
+
+        var reqData = Data(header.utf8)
+        reqData.append(payload)
+        reqData.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            _ = Darwin.write(fd, base, raw.count)
+        }
+
+        var responseData = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = Darwin.read(fd, &buffer, buffer.count)
+            if n <= 0 { break }
+            responseData.append(buffer, count: n)
+        }
+
+        return try Self.parseHttpResponse(responseData)
+    }
+
+    public static func parseHttpResponse(_ raw: Data) throws -> (Int, Data) {
+        let separator = Data("\r\n\r\n".utf8)
+        guard let range = raw.range(of: separator) else {
+            throw DaemonClientError.invalidResponse
+        }
+        let headerData = raw.subdata(in: 0..<range.lowerBound)
+        let bodyData = raw.subdata(in: range.upperBound..<raw.count)
+        guard let headerStr = String(data: headerData, encoding: .utf8),
+              let firstLine = headerStr.components(separatedBy: "\r\n").first else {
+            throw DaemonClientError.invalidResponse
+        }
+        let parts = firstLine.split(separator: " ")
+        guard parts.count >= 2, let code = Int(parts[1]) else {
+            throw DaemonClientError.invalidResponse
+        }
+        return (code, bodyData)
+    }
+
+    public func fetchStatus() throws -> DaemonStatus { try get("/status") }
+    public func fetchJobs() throws -> [JobItem] { try get("/jobs") }
+    public func fetchAlgos() throws -> [AlgoItem] { try get("/algos") }
+    public func fetchShortlist() throws -> [ShortlistItem] { try get("/shortlist") }
+    public func fetchLedger() throws -> LedgerSnapshot { try get("/ledger") }
+    public func fetchUniverse() throws -> [UniverseItem] { try get("/universe") }
+    public func fetchConfig() throws -> LlmConfigSnapshot { try get("/config") }
+    public func fetchRiskConfig() throws -> RiskConfigSnapshot { try get("/config") }
+    public func fetchPublishConfig() throws -> PublishConfigSnapshot { try get("/config") }
+    public func fetchSecretsStatus() throws -> SecretsStatusResponse { try get("/secrets/status") }
+    public func fetchLogs() throws -> [String] { try get("/logs") }
+
+    public func savePublishConfig(_ req: PublishConfigSnapshot) throws -> PublishConfigSnapshot {
+        let body = try JSONEncoder().encode(req)
+        return try post("/config/publish", payload: body)
+    }
+
+    public func saveLlmConfig(_ req: LlmConfigUpdateRequest) throws -> LlmConfigSnapshot {
+        let body = try JSONEncoder().encode(req)
+        return try post("/config/llm", payload: body)
+    }
+
+    public func saveRiskConfig(_ req: RiskConfigSnapshot) throws -> RiskConfigSnapshot {
+        let body = try JSONEncoder().encode(req)
+        return try post("/config/risk", payload: body)
+    }
+
+    public func addTickers(_ tickers: String, tier: String) throws -> SimpleOkResponse {
+        let body = try JSONSerialization.data(withJSONObject: ["tickers": tickers, "tier": tier])
+        return try post("/universe", payload: body)
+    }
+
+    public func removeTicker(_ ticker: String) throws -> SimpleOkResponse {
+        let (code, data) = try request(method: "DELETE", path: "/universe/\(ticker)")
+        guard (200..<300).contains(code) else {
+            throw DaemonClientError.httpError(code, String(data: data, encoding: .utf8) ?? "")
+        }
+        return try JSONDecoder().decode(SimpleOkResponse.self, from: data)
+    }
+
+    public func refreshUniverse() throws -> SimpleOkResponse {
+        try post("/universe/refresh", payload: Data())
+    }
+
+    public func importUniverseCsv(_ csvText: String, mode: String) throws -> SimpleOkResponse {
+        let body = try JSONSerialization.data(withJSONObject: ["csv": csvText, "mode": mode])
+        return try post("/universe/import", payload: body)
+    }
+
+    public func applyUniversePreset(_ preset: String) throws -> SimpleOkResponse {
+        let body = try JSONSerialization.data(withJSONObject: ["preset": preset])
+        return try post("/universe/preset", payload: body)
+    }
+
+    public func adjustPaperCash(delta: Double) throws -> SimpleOkResponse {
+        let body = try JSONSerialization.data(withJSONObject: ["delta": delta])
+        return try post("/ledger/paper/adjust", payload: body)
+    }
+
+    public func resetPaperAccount(startingCash: Double) throws -> SimpleOkResponse {
+        let body = try JSONSerialization.data(withJSONObject: ["starting_cash": startingCash])
+        return try post("/ledger/paper/reset", payload: body)
+    }
+
+    public func updateAlgo(id: String, enabled: Bool, weight: Double) throws -> SimpleOkResponse {
+        let body = try JSONSerialization.data(withJSONObject: ["enabled": enabled, "weight": weight])
+        return try post("/algos/\(id)", payload: body)
+    }
+
+    public func runJob(id: String) throws -> SimpleOkResponse {
+        try post("/jobs/\(id)/run", payload: Data())
+    }
+
+    public func killJob(pid: Int) throws -> SimpleOkResponse {
+        try post("/jobs/\(pid)/kill", payload: Data())
+    }
+
+    public func fetchJobLog(pid: Int) throws -> JobLogResponse {
+        try get("/jobs/\(pid)/log")
+    }
+
+    public func clearFinishedJobs() throws -> SimpleOkResponse {
+        try post("/jobs/clear", payload: Data())
+    }
+
+    public func clearLogs() throws -> SimpleOkResponse {
+        try post("/logs/clear", payload: Data())
+    }
+
+    public func setPaused(_ paused: Bool) throws -> SimpleOkResponse {
+        try post(paused ? "/daemon/pause" : "/daemon/resume", payload: Data())
+    }
+
+    public func saveSecret(key: String, value: String) throws -> SimpleOkResponse {
+        let body = try JSONSerialization.data(withJSONObject: ["key": key, "value": value])
+        return try post("/secrets", payload: body)
+    }
+
+    private func get<T: Decodable>(_ path: String) throws -> T {
+        let (code, data) = try request(method: "GET", path: path)
+        guard (200..<300).contains(code) else {
+            throw DaemonClientError.httpError(code, String(data: data, encoding: .utf8) ?? "")
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    private func post<T: Decodable>(_ path: String, payload: Data) throws -> T {
+        let (code, data) = try request(method: "POST", path: path, body: payload)
+        guard (200..<300).contains(code) else {
+            throw DaemonClientError.httpError(code, String(data: data, encoding: .utf8) ?? "")
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+}
