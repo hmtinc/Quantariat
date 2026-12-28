@@ -81,6 +81,8 @@ public:
     explicit NewsRepo(SqliteDatabase& db) : db_(db) {}
     void insertIgnore(const Headline& h);
     std::vector<Headline> listRecent(const std::string& ticker, int limit = 20);
+    std::vector<Headline> listRecentStocks(int limit = 100);
+    std::vector<Headline> listAllRecent(int limit = 100);
 
 private:
     SqliteDatabase& db_;

@@ -5,6 +5,7 @@
 #include "core/Json.hpp"
 #include "core/Clock.hpp"
 #include "core/MarketHours.hpp"
+#include "data/NewsSources.hpp"
 #include "data/UniverseManager.hpp"
 #include "llm/CliLlmClient.hpp"
 #include "storage/Repositories.hpp"
@@ -88,6 +89,7 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
         out["rscript_version"] = cachedRCheck.version;
         out["max_pct_per_stock"] = cfg_.maxPctPerStock;
         out["min_order_dollars"] = cfg_.minOrderDollars;
+        out["min_hold_hours"] = cfg_.minHoldHours;
         out["max_hold_hours"] = cfg_.maxHoldHours;
         out["llm_mode"] = cfg_.llmMode;
         out["primary_provider"] = cfg_.primaryProvider;
@@ -497,6 +499,7 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
         out["rscript_path"] = cfg_.rscriptPath;
         out["max_pct_per_stock"] = cfg_.maxPctPerStock;
         out["min_order_dollars"] = cfg_.minOrderDollars;
+        out["min_hold_hours"] = cfg_.minHoldHours;
         out["max_hold_hours"] = cfg_.maxHoldHours;
         out["paper_slippage_bps"] = cfg_.paperSlippageBps;
         out["include_tsx"] = cfg_.includeTsx;
@@ -529,6 +532,176 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
         out["git_repo_path"] = cfg_.gitRepoPath;
         out["publish_subfolder"] = cfg_.publishSubfolder;
         return {200, out.dump(false)};
+    }
+
+    if (method == "GET" && path == "/config/news") {
+        JsonValue::Array feeds;
+        for (const auto& f : cfg_.rssFeeds) {
+            JsonValue obj;
+            obj["url"] = f.url;
+            obj["tag"] = f.tag;
+            feeds.push_back(std::move(obj));
+        }
+        JsonValue out;
+        out["yahoo_news_enabled"] = cfg_.yahooNewsEnabled;
+        out["rss_enabled"] = cfg_.rssEnabled;
+        out["rss_feeds"] = std::move(feeds);
+        out["include_general_macro"] = cfg_.includeGeneralMacro;
+        out["lookback_hours"] = cfg_.newsLookbackHours;
+        out["max_headlines_per_ticker"] = cfg_.maxHeadlinesPerTicker;
+        out["max_market_headlines"] = cfg_.maxMarketHeadlines;
+        out["news_char_budget"] = cfg_.newsCharBudget;
+        return {200, out.dump(false)};
+    }
+
+    if (method == "POST" && path == "/config/news") {
+        try {
+            JsonValue req = JsonValue::parse(body);
+            if (req.contains("yahoo_news_enabled")) {
+                cfg_.yahooNewsEnabled = req.at("yahoo_news_enabled").asBool(cfg_.yahooNewsEnabled);
+            }
+            if (req.contains("rss_enabled")) {
+                cfg_.rssEnabled = req.at("rss_enabled").asBool(cfg_.rssEnabled);
+            }
+            if (req.contains("rss_feeds") && req.at("rss_feeds").isArray()) {
+                std::vector<RssFeedEntry> validated;
+                for (const auto& item : req.at("rss_feeds").asArray()) {
+                    std::string url;
+                    std::string tag;
+                    if (item.isString()) {
+                        url = item.asString();
+                    } else if (item.isObject() && item.contains("url")) {
+                        url = item.at("url").asString();
+                        if (item.contains("tag") && item.at("tag").isString()) {
+                            tag = item.at("tag").asString();
+                        }
+                    } else {
+                        continue;
+                    }
+                    if (url.empty()) continue;
+                    if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
+                        return {400, "{\"ok\":false,\"error\":\"RSS feed URLs must start with http:// or https://\"}"};
+                    }
+                    auto existing = std::find_if(validated.begin(), validated.end(),
+                                                 [&](const RssFeedEntry& e) { return e.url == url; });
+                    if (existing == validated.end()) {
+                        validated.push_back({std::move(url), std::move(tag)});
+                    } else if (!tag.empty()) {
+                        existing->tag = std::move(tag);
+                    }
+                }
+                cfg_.rssFeeds = std::move(validated);
+            }
+            if (req.contains("include_general_macro")) {
+                cfg_.includeGeneralMacro = req.at("include_general_macro").asBool(cfg_.includeGeneralMacro);
+            }
+            if (req.contains("lookback_hours")) {
+                cfg_.newsLookbackHours = std::clamp(req.at("lookback_hours").asInt(cfg_.newsLookbackHours), 1, 720);
+            }
+            if (req.contains("max_headlines_per_ticker")) {
+                cfg_.maxHeadlinesPerTicker = std::clamp(req.at("max_headlines_per_ticker").asInt(cfg_.maxHeadlinesPerTicker), 1, 20);
+            }
+            if (req.contains("max_market_headlines")) {
+                cfg_.maxMarketHeadlines = std::clamp(req.at("max_market_headlines").asInt(cfg_.maxMarketHeadlines), 0, 20);
+            }
+            if (req.contains("news_char_budget")) {
+                cfg_.newsCharBudget = std::clamp(req.at("news_char_budget").asInt(cfg_.newsCharBudget), 500, 20000);
+            }
+
+            auto overridePath = std::filesystem::path(cfg_.resolvedDataDir()) / "news_config.json";
+            std::error_code ec;
+            std::filesystem::create_directories(overridePath.parent_path(), ec);
+            JsonValue::Array savedFeeds;
+            for (const auto& f : cfg_.rssFeeds) {
+                JsonValue obj;
+                obj["url"] = f.url;
+                obj["tag"] = f.tag;
+                savedFeeds.push_back(std::move(obj));
+            }
+            JsonValue saved;
+            saved["yahoo_news_enabled"] = cfg_.yahooNewsEnabled;
+            saved["rss_enabled"] = cfg_.rssEnabled;
+            saved["rss_feeds"] = savedFeeds;
+            saved["include_general_macro"] = cfg_.includeGeneralMacro;
+            saved["lookback_hours"] = cfg_.newsLookbackHours;
+            saved["max_headlines_per_ticker"] = cfg_.maxHeadlinesPerTicker;
+            saved["max_market_headlines"] = cfg_.maxMarketHeadlines;
+            saved["news_char_budget"] = cfg_.newsCharBudget;
+            std::ofstream outFile(overridePath, std::ios::trunc);
+            if (outFile.is_open()) {
+                outFile << saved.dump(true) << "\n";
+            }
+
+            logger_.info("news-config", "Updated news sources (yahoo=" +
+                                        std::string(cfg_.yahooNewsEnabled ? "true" : "false") +
+                                        ", rss=" + std::string(cfg_.rssEnabled ? "true" : "false") +
+                                        ", feeds=" + std::to_string(cfg_.rssFeeds.size()) + ")");
+            saved["ok"] = true;
+            return {200, saved.dump(false)};
+        } catch (const std::exception& ex) {
+            return {400, std::string("{\"ok\":false,\"error\":\"") +
+                             JsonValue::escapeString(ex.what()) + "\"}"};
+        }
+    }
+
+    if (method == "GET" && (path == "/news" || path.rfind("/news?", 0) == 0)) {
+        std::string tickerFilter;
+        size_t qpos = path.find('?');
+        if (qpos != std::string::npos) {
+            std::string qs = path.substr(qpos + 1);
+            if (qs.rfind("ticker=", 0) == 0) {
+                tickerFilter = qs.substr(7);
+                std::transform(tickerFilter.begin(), tickerFilter.end(), tickerFilter.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+            }
+        }
+        NewsRepo repo(db_);
+        std::vector<Headline> items;
+        if (tickerFilter.empty()) {
+            // Return both stock headlines and MARKET macro headlines separately
+            // so high-volume RSS feeds never crowd out per-stock Yahoo news.
+            auto stockItems = repo.listRecentStocks(100);
+            auto macroItems = repo.listRecent("MARKET", 50);
+            items.reserve(stockItems.size() + macroItems.size());
+            items.insert(items.end(), stockItems.begin(), stockItems.end());
+            items.insert(items.end(), macroItems.begin(), macroItems.end());
+            std::sort(items.begin(), items.end(), [](const Headline& a, const Headline& b) {
+                return a.publishedAt > b.publishedAt;
+            });
+        } else {
+            items = repo.listRecent(tickerFilter, 100);
+        }
+        JsonValue::Array arr;
+        for (const auto& h : items) {
+            JsonValue obj;
+            obj["ticker"] = h.ticker;
+            obj["source"] = h.source;
+            obj["title"] = h.title;
+            obj["url"] = h.url;
+            obj["published_at"] = h.publishedAt;
+            obj["fetched_at"] = h.fetchedAt;
+            arr.push_back(std::move(obj));
+        }
+        return {200, JsonValue(std::move(arr)).dump(false)};
+    }
+
+    if (method == "POST" && path == "/news/test") {
+        try {
+            JsonValue req = JsonValue::parse(body);
+            std::string url = req.at("url").asString();
+            auto res = RssNewsSource::testFeed(url);
+            JsonValue::Array samples;
+            for (const auto& t : res.sampleTitles) samples.emplace_back(t);
+            JsonValue out;
+            out["ok"] = res.ok;
+            out["item_count"] = res.itemCount;
+            out["sample_titles"] = std::move(samples);
+            out["error"] = res.error;
+            return {res.ok ? 200 : 400, out.dump(false)};
+        } catch (const std::exception& ex) {
+            return {400, std::string("{\"ok\":false,\"error\":\"") +
+                             JsonValue::escapeString(ex.what()) + "\"}"};
+        }
     }
 
     if (method == "POST" && path == "/config/publish") {
@@ -576,6 +749,9 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
             if (req.contains("min_order_dollars")) {
                 cfg_.minOrderDollars = std::max(1.0, req.at("min_order_dollars").asDouble(cfg_.minOrderDollars));
             }
+            if (req.contains("min_hold_hours")) {
+                cfg_.minHoldHours = std::max(0, req.at("min_hold_hours").asInt(cfg_.minHoldHours));
+            }
             if (req.contains("max_hold_hours")) {
                 cfg_.maxHoldHours = std::max(1, req.at("max_hold_hours").asInt(cfg_.maxHoldHours));
             }
@@ -596,6 +772,7 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
             JsonValue saved;
             saved["max_pct_per_stock"] = cfg_.maxPctPerStock;
             saved["min_order_dollars"] = cfg_.minOrderDollars;
+            saved["min_hold_hours"] = cfg_.minHoldHours;
             saved["max_hold_hours"] = cfg_.maxHoldHours;
             saved["paper_slippage_bps"] = cfg_.paperSlippageBps;
             saved["include_tsx"] = cfg_.includeTsx;

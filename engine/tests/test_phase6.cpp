@@ -73,6 +73,7 @@ void testSnapshotAllowlistAndDryRunPublish() {
     CHECK(files.count("evaluated.json") == 1);
     CHECK(files.count("trades.json") == 1);
     CHECK(files.count("llm_log.json") == 1);
+    CHECK(files.count("news_highlights.json") == 1);
 
     auto portfolioJson = quantariat::JsonValue::parse(files.at("portfolio.json"));
     CHECK(portfolioJson.contains("realized_pnl"));
@@ -91,7 +92,7 @@ void testSnapshotAllowlistAndDryRunPublish() {
     auto dry = pub.publishSnapshot(db, cfg, true);
     CHECK(dry.ok);
     CHECK(!dry.pushed);
-    CHECK(dry.filesWritten == 5);
+    CHECK(dry.filesWritten == 6);
     CHECK(std::filesystem::exists(dir / "site" / "quantariat" / "data" / "status.json"));
     auto destIndex = dir / "site" / "quantariat" / "index.html";
     CHECK(std::filesystem::exists(destIndex));

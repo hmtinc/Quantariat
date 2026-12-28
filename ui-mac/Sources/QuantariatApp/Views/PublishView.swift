@@ -63,9 +63,19 @@ struct PublishView: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Toggle("Enabled", isOn: $publishEnabled)
+                        Toggle("Auto-publish", isOn: $publishEnabled)
                             .toggleStyle(.switch)
                             .labelsHidden()
+                            .onChange(of: publishEnabled) { _, newVal in
+                                guard loadedPublish else { return }
+                                if appState.publishConfig?.publishEnabled != newVal {
+                                    appState.savePublishConfig(PublishConfigSnapshot(
+                                        publishEnabled: newVal,
+                                        gitRepoPath: gitRepoPath.trimmingCharacters(in: .whitespacesAndNewlines),
+                                        publishSubfolder: publishSubfolder.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    ))
+                                }
+                            }
                     }
 
                     HStack(spacing: 10) {

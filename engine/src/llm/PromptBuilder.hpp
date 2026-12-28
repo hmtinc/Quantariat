@@ -11,6 +11,13 @@
 
 namespace quantariat {
 
+struct NewsPromptLimits {
+    bool includeGeneralMacro = true;
+    int maxHeadlinesPerTicker = 5;
+    int maxMarketHeadlines = 5;
+    int newsCharBudget = 6000;
+};
+
 class PromptBuilder {
 public:
     static std::string systemPrompt();
@@ -22,7 +29,8 @@ public:
         const LedgerState& ledger,
         const std::vector<PositionRecord>& openPositions,
         int64_t nowUnix = 0,
-        const std::map<std::string, std::string>* exchangeByTicker = nullptr);
+        const std::map<std::string, std::string>* exchangeByTicker = nullptr,
+        const NewsPromptLimits& newsLimits = NewsPromptLimits{});
 };
 
 }  // namespace quantariat

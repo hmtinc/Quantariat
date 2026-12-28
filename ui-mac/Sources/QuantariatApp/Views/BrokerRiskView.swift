@@ -9,6 +9,7 @@ struct BrokerRiskView: View {
 
     @State private var maxPctText: String = "10"
     @State private var minOrderText: String = "250"
+    @State private var minHoldText: String = "4"
     @State private var maxHoldText: String = "72"
     @State private var slippageText: String = "15"
     @State private var includeTsx: Bool = true
@@ -114,8 +115,12 @@ struct BrokerRiskView: View {
                             TextField("250", text: $minOrderText).textFieldStyle(.roundedBorder).frame(width: 100)
                         }
                         GridRow {
+                            Text("Min Hold (hours)").foregroundStyle(.secondary)
+                            TextField("4", text: $minHoldText).textFieldStyle(.roundedBorder).frame(width: 100)
                             Text("Max Hold (hours)").foregroundStyle(.secondary)
                             TextField("72", text: $maxHoldText).textFieldStyle(.roundedBorder).frame(width: 100)
+                        }
+                        GridRow {
                             Text("Paper Slippage (bps)").foregroundStyle(.secondary)
                             TextField("15", text: $slippageText).textFieldStyle(.roundedBorder).frame(width: 100)
                         }
@@ -134,6 +139,7 @@ struct BrokerRiskView: View {
                             let req = RiskConfigSnapshot(
                                 maxPctPerStock: max(0.01, (Double(maxPctText) ?? 10.0) / 100.0),
                                 minOrderDollars: max(1.0, Double(minOrderText) ?? 250.0),
+                                minHoldHours: max(0, Int(minHoldText) ?? 4),
                                 maxHoldHours: max(1, Int(maxHoldText) ?? 72),
                                 paperSlippageBps: max(0.0, Double(slippageText) ?? 15.0),
                                 includeTsx: includeTsx,
@@ -208,6 +214,7 @@ struct BrokerRiskView: View {
         guard let r = appState.riskConfig else { return }
         maxPctText = String(format: "%.0f", r.maxPctPerStock * 100.0)
         minOrderText = String(format: "%.0f", r.minOrderDollars)
+        minHoldText = "\(r.minHoldHours ?? 4)"
         maxHoldText = "\(r.maxHoldHours)"
         slippageText = String(format: "%.0f", r.paperSlippageBps)
         includeTsx = r.includeTsx

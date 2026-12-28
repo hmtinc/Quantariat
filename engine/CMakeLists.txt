@@ -125,6 +125,11 @@ if(BUILD_TESTING)
     target_link_libraries(quantariat_tests_market_hours PRIVATE quantariat_core)
     target_compile_options(quantariat_tests_market_hours PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME market_hours_unit_tests COMMAND quantariat_tests_market_hours)
+
+    add_executable(quantariat_tests_news tests/test_news.cpp)
+    target_link_libraries(quantariat_tests_news PRIVATE quantariat_core)
+    target_compile_options(quantariat_tests_news PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME news_unit_tests COMMAND quantariat_tests_news)
 endif()
 
 install(TARGETS quantariat RUNTIME DESTINATION bin)

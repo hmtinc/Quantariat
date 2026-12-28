@@ -114,6 +114,25 @@ public struct DaemonClient: Sendable {
     public func fetchSecretsStatus() throws -> SecretsStatusResponse { try get("/secrets/status") }
     public func fetchLogs() throws -> [String] { try get("/logs") }
 
+    public func fetchNewsConfig() throws -> NewsConfigSnapshot { try get("/config/news") }
+
+    public func saveNewsConfig(_ req: NewsConfigSnapshot) throws -> NewsConfigSnapshot {
+        let body = try JSONEncoder().encode(req)
+        return try post("/config/news", payload: body)
+    }
+
+    public func fetchNews(ticker: String? = nil) throws -> [NewsHeadlineItem] {
+        if let t = ticker?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+            return try get("/news?ticker=\(t.uppercased())")
+        }
+        return try get("/news")
+    }
+
+    public func testRssFeed(url: String) throws -> RssTestResponse {
+        let body = try JSONSerialization.data(withJSONObject: ["url": url])
+        return try post("/news/test", payload: body)
+    }
+
     public func savePublishConfig(_ req: PublishConfigSnapshot) throws -> PublishConfigSnapshot {
         let body = try JSONEncoder().encode(req)
         return try post("/config/publish", payload: body)

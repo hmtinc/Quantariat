@@ -89,12 +89,14 @@ void applyKeyValue(Config& cfg,
         if (key == "tier1_interval_sec") cfg.tier1IntervalSec = std::stoi(val);
         else if (key == "tier2_interval_sec") cfg.tier2IntervalSec = std::stoi(val);
         else if (key == "tier3_daily_et") cfg.tier3DailyEt = unquote(val);
+        else if (key == "news_interval_sec") cfg.newsIntervalSec = std::stoi(val);
         else if (key == "publish_interval_sec") cfg.publishIntervalSec = std::stoi(val);
         else if (key == "broker_sync_daily_et") cfg.brokerSyncDailyEt = unquote(val);
     } else if (section == "risk") {
         if (key == "starting_cash") cfg.startingCash = std::stod(val);
         else if (key == "max_pct_per_stock") cfg.maxPctPerStock = std::stod(val);
         else if (key == "min_order_dollars") cfg.minOrderDollars = std::stod(val);
+        else if (key == "min_hold_hours") cfg.minHoldHours = std::stoi(val);
         else if (key == "max_hold_hours") cfg.maxHoldHours = std::stoi(val);
         else if (key == "paper_slippage_bps") cfg.paperSlippageBps = std::stod(val);
         else if (key == "small_cap_slippage_bps") cfg.smallCapSlippageBps = std::stod(val);
@@ -120,6 +122,20 @@ void applyKeyValue(Config& cfg,
         if (key == "enabled") cfg.publishEnabled = parseBool(val);
         else if (key == "git_repo_path") cfg.gitRepoPath = unquote(val);
         else if (key == "subfolder") cfg.publishSubfolder = unquote(val);
+    } else if (section == "news") {
+        if (key == "yahoo_news_enabled") cfg.yahooNewsEnabled = parseBool(val);
+        else if (key == "rss_enabled") cfg.rssEnabled = parseBool(val);
+        else if (key == "rss_feeds") {
+            cfg.rssFeeds.clear();
+            for (const auto& u : parseStringArray(val)) {
+                cfg.rssFeeds.push_back({u, ""});
+            }
+        }
+        else if (key == "include_general_macro") cfg.includeGeneralMacro = parseBool(val);
+        else if (key == "lookback_hours") cfg.newsLookbackHours = std::stoi(val);
+        else if (key == "max_headlines_per_ticker") cfg.maxHeadlinesPerTicker = std::stoi(val);
+        else if (key == "max_market_headlines") cfg.maxMarketHeadlines = std::stoi(val);
+        else if (key == "news_char_budget") cfg.newsCharBudget = std::stoi(val);
     }
 }
 
@@ -240,6 +256,7 @@ Config Config::loadFromFile(const std::string& path) {
     loadOverride("risk_config.json", [&](const JsonValue& j) {
         if (j.contains("max_pct_per_stock")) cfg.maxPctPerStock = j.at("max_pct_per_stock").asDouble(cfg.maxPctPerStock);
         if (j.contains("min_order_dollars")) cfg.minOrderDollars = j.at("min_order_dollars").asDouble(cfg.minOrderDollars);
+        if (j.contains("min_hold_hours")) cfg.minHoldHours = j.at("min_hold_hours").asInt(cfg.minHoldHours);
         if (j.contains("max_hold_hours")) cfg.maxHoldHours = j.at("max_hold_hours").asInt(cfg.maxHoldHours);
         if (j.contains("paper_slippage_bps")) cfg.paperSlippageBps = j.at("paper_slippage_bps").asDouble(cfg.paperSlippageBps);
         if (j.contains("include_tsx")) cfg.includeTsx = j.at("include_tsx").asBool(cfg.includeTsx);
@@ -252,6 +269,27 @@ Config Config::loadFromFile(const std::string& path) {
         if (j.contains("publish_enabled")) cfg.publishEnabled = j.at("publish_enabled").asBool(cfg.publishEnabled);
         if (j.contains("git_repo_path")) cfg.gitRepoPath = j.at("git_repo_path").asString();
         if (j.contains("publish_subfolder")) cfg.publishSubfolder = j.at("publish_subfolder").asString();
+    });
+
+    loadOverride("news_config.json", [&](const JsonValue& j) {
+        if (j.contains("yahoo_news_enabled")) cfg.yahooNewsEnabled = j.at("yahoo_news_enabled").asBool(cfg.yahooNewsEnabled);
+        if (j.contains("rss_enabled")) cfg.rssEnabled = j.at("rss_enabled").asBool(cfg.rssEnabled);
+        if (j.contains("rss_feeds") && j.at("rss_feeds").isArray()) {
+            cfg.rssFeeds.clear();
+            for (const auto& u : j.at("rss_feeds").asArray()) {
+                if (u.isString() && !u.asString().empty()) {
+                    cfg.rssFeeds.push_back({u.asString(), ""});
+                } else if (u.isObject() && u.contains("url") && !u.at("url").asString().empty()) {
+                    std::string tag = u.contains("tag") ? u.at("tag").asString() : "";
+                    cfg.rssFeeds.push_back({u.at("url").asString(), tag});
+                }
+            }
+        }
+        if (j.contains("include_general_macro")) cfg.includeGeneralMacro = j.at("include_general_macro").asBool(cfg.includeGeneralMacro);
+        if (j.contains("lookback_hours")) cfg.newsLookbackHours = j.at("lookback_hours").asInt(cfg.newsLookbackHours);
+        if (j.contains("max_headlines_per_ticker")) cfg.maxHeadlinesPerTicker = j.at("max_headlines_per_ticker").asInt(cfg.maxHeadlinesPerTicker);
+        if (j.contains("max_market_headlines")) cfg.maxMarketHeadlines = j.at("max_market_headlines").asInt(cfg.maxMarketHeadlines);
+        if (j.contains("news_char_budget")) cfg.newsCharBudget = j.at("news_char_budget").asInt(cfg.newsCharBudget);
     });
 
     return cfg;

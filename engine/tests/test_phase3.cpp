@@ -225,11 +225,32 @@ void testAllFirstWaveRScripts() {
     }
 }
 
+void testMinHoldPeriod() {
+    quantariat::GuardrailConfig gcfg;
+    gcfg.minHoldHours = 4;
+    gcfg.maxHoldHours = 72;
+    quantariat::RiskGuardrails guard(gcfg);
+
+    quantariat::PositionRecord p;
+    p.ticker = "NVDA";
+    p.openedAt = 10000;
+    p.status = "open";
+
+    CHECK(!guard.meetsMinHold(p, 10000 + 3600));       // 1h < 4h -> blocked
+    CHECK(guard.meetsMinHold(p, 10000 + 4 * 3600));    // 4h == 4h -> allowed
+
+    quantariat::GuardrailConfig disabledCfg;
+    disabledCfg.minHoldHours = 0;
+    quantariat::RiskGuardrails disabledGuard(disabledCfg);
+    CHECK(disabledGuard.meetsMinHold(p, 10000));       // 0h disables min hold
+}
+
 }  // namespace
 
 int main() {
     runTest("PaperBrokerBuyAndSell", testPaperBrokerBuyAndSell);
     runTest("RiskGuardrailsSizingAndMaxHold", testRiskGuardrailsSizingAndMaxHold);
+    runTest("MinHoldPeriod", testMinHoldPeriod);
     runTest("SchedulerAndLocalApiServer", testSchedulerAndLocalApiServer);
     runTest("AllFirstWaveRScripts", testAllFirstWaveRScripts);
 

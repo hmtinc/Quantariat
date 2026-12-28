@@ -36,7 +36,8 @@ std::string PromptBuilder::buildShortlistPrompt(
     const LedgerState& ledger,
     const std::vector<PositionRecord>& openPositions,
     int64_t nowUnix,
-    const std::map<std::string, std::string>* exchangeByTicker) {
+    const std::map<std::string, std::string>* exchangeByTicker,
+    const NewsPromptLimits& newsLimits) {
     std::ostringstream oss;
     oss << std::fixed;
     if (nowUnix > 0) {
@@ -87,14 +88,64 @@ std::string PromptBuilder::buildShortlistPrompt(
     }
 
     oss << "\n<UNTRUSTED_NEWS_DATA>\n";
-    for (const auto& e : shortlist) {
-        auto it = newsByTicker.find(e.ticker);
-        if (it == newsByTicker.end() || it->second.empty()) continue;
-        oss << "[" << e.ticker << "]\n";
-        for (const auto& h : it->second) {
-            oss << "  - (" << h.source << ") " << h.title << "\n";
+    std::ostringstream newsBuf;
+    const size_t budget = newsLimits.newsCharBudget > 0
+                              ? static_cast<size_t>(newsLimits.newsCharBudget)
+                              : static_cast<size_t>(6000);
+    size_t used = 0;
+
+    auto appendLine = [&](const std::string& line) -> bool {
+        if (used + line.size() > budget) return false;
+        newsBuf << line;
+        used += line.size();
+        return true;
+    };
+
+    // 1. Optional general [MARKET] macro news first.
+    if (newsLimits.includeGeneralMacro && newsLimits.maxMarketHeadlines > 0) {
+        auto mit = newsByTicker.find("MARKET");
+        if (mit != newsByTicker.end() && !mit->second.empty()) {
+            if (appendLine("[MARKET]\n")) {
+                int added = 0;
+                for (const auto& h : mit->second) {
+                    if (added >= newsLimits.maxMarketHeadlines) break;
+                    if (!appendLine("  - (" + h.source + ") " + h.title + "\n")) break;
+                    ++added;
+                }
+            }
         }
     }
+
+    // 2. Round-robin per-ticker headlines up to maxHeadlinesPerTicker & newsCharBudget.
+    std::map<std::string, std::vector<Headline>> selected;
+    const int maxPerTicker = std::max(0, newsLimits.maxHeadlinesPerTicker);
+    for (int round = 0; round < maxPerTicker; ++round) {
+        bool anyInRound = false;
+        for (const auto& e : shortlist) {
+            auto it = newsByTicker.find(e.ticker);
+            if (it == newsByTicker.end()) continue;
+            if (static_cast<size_t>(round) >= it->second.size()) continue;
+            const auto& h = it->second[static_cast<size_t>(round)];
+            const std::string line = "  - (" + h.source + ") " + h.title + "\n";
+            const size_t headerExtra = selected.count(e.ticker) ? 0 : (e.ticker.size() + 3);
+            if (used + headerExtra + line.size() > budget) continue;
+            used += headerExtra + line.size();
+            selected[e.ticker].push_back(h);
+            anyInRound = true;
+        }
+        if (!anyInRound) break;
+    }
+
+    for (const auto& e : shortlist) {
+        auto it = selected.find(e.ticker);
+        if (it == selected.end() || it->second.empty()) continue;
+        newsBuf << "[" << e.ticker << "]\n";
+        for (const auto& h : it->second) {
+            newsBuf << "  - (" << h.source + ") " << h.title << "\n";
+        }
+    }
+
+    oss << newsBuf.str();
     oss << "</UNTRUSTED_NEWS_DATA>\n";
     return oss.str();
 }

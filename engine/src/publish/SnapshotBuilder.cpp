@@ -89,6 +89,10 @@ std::map<std::string, std::string> SnapshotBuilder::buildAllowlistedJson(SqliteD
             totalMarketValue += marketValCad;
             totalUnrealized += unrealizedCad;
 
+            double heldHours = std::max(0.0, static_cast<double>(now - p.openedAt) / 3600.0);
+            double minHoldRem = std::max(0.0, static_cast<double>(cfg.minHoldHours) - heldHours);
+            double maxHoldRem = std::max(0.0, static_cast<double>(cfg.maxHoldHours) - heldHours);
+
             JsonValue obj;
             obj["ticker"] = p.ticker;
             obj["currency"] = isCadStock ? "CAD" : "USD";
@@ -100,6 +104,9 @@ std::map<std::string, std::string> SnapshotBuilder::buildAllowlistedJson(SqliteD
             obj["market_value"] = marketValCad;
             obj["unrealized_pnl"] = unrealizedCad;
             obj["opened_at"] = p.openedAt;
+            obj["held_hours"] = heldHours;
+            obj["min_hold_remaining_hours"] = minHoldRem;
+            obj["max_hold_remaining_hours"] = maxHoldRem;
             obj["stop_price"] = p.stopPrice;
             obj["target_price"] = p.targetPrice;
             posArr.push_back(std::move(obj));
@@ -111,6 +118,8 @@ std::map<std::string, std::string> SnapshotBuilder::buildAllowlistedJson(SqliteD
         j["active_mode"] = sum.ledger.activeMode;
         j["base_currency"] = "CAD";
         j["usd_cad_rate"] = fxRate;
+        j["min_hold_hours"] = cfg.minHoldHours;
+        j["max_hold_hours"] = cfg.maxHoldHours;
         j["cash_available"] = sum.ledger.cashAvailable;
         j["invested_value"] = totalMarketValue;
         j["equity_total"] = markToMarketEquity;
@@ -178,6 +187,21 @@ std::map<std::string, std::string> SnapshotBuilder::buildAllowlistedJson(SqliteD
             arr.push_back(std::move(obj));
         }
         files["llm_log.json"] = JsonValue(std::move(arr)).dump(true);
+    }
+
+    // 6. news_highlights.json (general macro [MARKET] headlines only)
+    {
+        NewsRepo nRepo(db);
+        JsonValue::Array arr;
+        for (const auto& h : nRepo.listRecent("MARKET", 10)) {
+            JsonValue obj;
+            obj["source"] = h.source;
+            obj["title"] = h.title;
+            obj["url"] = h.url;
+            obj["published_at"] = h.publishedAt;
+            arr.push_back(std::move(obj));
+        }
+        files["news_highlights.json"] = JsonValue(std::move(arr)).dump(true);
     }
 
     return files;

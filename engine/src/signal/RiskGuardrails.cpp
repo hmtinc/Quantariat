@@ -86,4 +86,10 @@ std::vector<SizedOrder> RiskGuardrails::planMaxHoldExits(
     return exits;
 }
 
+bool RiskGuardrails::meetsMinHold(const PositionRecord& pos, int64_t nowUnix) const {
+    if (cfg_.minHoldHours <= 0) return true;
+    const int64_t minHoldSec = static_cast<int64_t>(cfg_.minHoldHours) * 3600LL;
+    return (nowUnix - pos.openedAt) >= minHoldSec;
+}
+
 }  // namespace quantariat

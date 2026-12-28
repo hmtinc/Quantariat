@@ -12,6 +12,7 @@ namespace quantariat {
 struct GuardrailConfig {
     double maxPctPerStock = 0.10;
     double minOrderDollars = 250.0;
+    int minHoldHours = 4;
     int maxHoldHours = 72;
     double targetGkyzVol = 0.02;  // 2% daily vol baseline for scaling
 };
@@ -42,6 +43,9 @@ public:
     // Returns sell orders for any open position exceeding maxHoldHours.
     std::vector<SizedOrder> planMaxHoldExits(const std::vector<PositionRecord>& openPositions,
                                              int64_t nowUnix) const;
+
+    // Returns true if the position has met the minimum hold period for discretionary LLM sells.
+    bool meetsMinHold(const PositionRecord& pos, int64_t nowUnix) const;
 
 private:
     GuardrailConfig cfg_;

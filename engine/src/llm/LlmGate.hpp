@@ -2,6 +2,7 @@
 
 #include "core/Types.hpp"
 #include "llm/CliLlmClient.hpp"
+#include "llm/PromptBuilder.hpp"
 #include "storage/Repositories.hpp"
 
 #include <map>
@@ -37,7 +38,8 @@ public:
         const LedgerState& ledger,
         const std::vector<PositionRecord>& openPositions,
         int64_t nowUnix = 0,
-        const std::map<std::string, std::string>* exchangeByTicker = nullptr);
+        const std::map<std::string, std::string>* exchangeByTicker = nullptr,
+        const NewsPromptLimits& newsLimits = NewsPromptLimits{});
 
     static std::string extractJsonPayload(const std::string& rawText);
     static std::vector<LlmDecision> parseDecisions(const std::string& rawText);

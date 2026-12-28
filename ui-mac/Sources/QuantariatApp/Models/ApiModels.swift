@@ -30,6 +30,7 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
     public let rscriptVersion: String
     public let maxPctPerStock: Double
     public let minOrderDollars: Double
+    public let minHoldHours: Int?
     public let maxHoldHours: Int
     public let llmMode: String
     public let primaryProvider: String
@@ -51,6 +52,7 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
         case rscriptVersion = "rscript_version"
         case maxPctPerStock = "max_pct_per_stock"
         case minOrderDollars = "min_order_dollars"
+        case minHoldHours = "min_hold_hours"
         case maxHoldHours = "max_hold_hours"
         case llmMode = "llm_mode"
         case primaryProvider = "primary_provider"
@@ -264,6 +266,7 @@ public struct UniverseItem: Codable, Identifiable, Equatable, Sendable {
 public struct RiskConfigSnapshot: Codable, Equatable, Sendable {
     public var maxPctPerStock: Double
     public var minOrderDollars: Double
+    public var minHoldHours: Int?
     public var maxHoldHours: Int
     public var paperSlippageBps: Double
     public var includeTsx: Bool
@@ -273,6 +276,7 @@ public struct RiskConfigSnapshot: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case maxPctPerStock = "max_pct_per_stock"
         case minOrderDollars = "min_order_dollars"
+        case minHoldHours = "min_hold_hours"
         case maxHoldHours = "max_hold_hours"
         case paperSlippageBps = "paper_slippage_bps"
         case includeTsx = "include_tsx"
@@ -290,5 +294,83 @@ public struct PublishConfigSnapshot: Codable, Equatable, Sendable {
         case publishEnabled = "publish_enabled"
         case gitRepoPath = "git_repo_path"
         case publishSubfolder = "publish_subfolder"
+    }
+}
+
+public struct NewsFeedEntry: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { url }
+    public var url: String
+    public var tag: String
+
+    public init(url: String, tag: String = "") {
+        self.url = url
+        self.tag = tag
+    }
+
+    public init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(),
+           let str = try? single.decode(String.self) {
+            self.url = str
+            self.tag = ""
+            return
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.url = try container.decode(String.self, forKey: .url)
+        self.tag = (try? container.decodeIfPresent(String.self, forKey: .tag)) ?? ""
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case url, tag
+    }
+}
+
+public struct NewsConfigSnapshot: Codable, Equatable, Sendable {
+    public var yahooNewsEnabled: Bool
+    public var rssEnabled: Bool
+    public var rssFeeds: [NewsFeedEntry]
+    public var includeGeneralMacro: Bool
+    public var lookbackHours: Int
+    public var maxHeadlinesPerTicker: Int
+    public var maxMarketHeadlines: Int
+    public var newsCharBudget: Int
+
+    enum CodingKeys: String, CodingKey {
+        case yahooNewsEnabled = "yahoo_news_enabled"
+        case rssEnabled = "rss_enabled"
+        case rssFeeds = "rss_feeds"
+        case includeGeneralMacro = "include_general_macro"
+        case lookbackHours = "lookback_hours"
+        case maxHeadlinesPerTicker = "max_headlines_per_ticker"
+        case maxMarketHeadlines = "max_market_headlines"
+        case newsCharBudget = "news_char_budget"
+    }
+}
+
+public struct NewsHeadlineItem: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { "\(ticker)-\(url)-\(publishedAt)" }
+    public let ticker: String
+    public let source: String
+    public let title: String
+    public let url: String
+    public let publishedAt: Int64
+    public let fetchedAt: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case ticker, source, title, url
+        case publishedAt = "published_at"
+        case fetchedAt = "fetched_at"
+    }
+}
+
+public struct RssTestResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let itemCount: Int
+    public let sampleTitles: [String]
+    public let error: String
+
+    enum CodingKeys: String, CodingKey {
+        case ok, error
+        case itemCount = "item_count"
+        case sampleTitles = "sample_titles"
     }
 }

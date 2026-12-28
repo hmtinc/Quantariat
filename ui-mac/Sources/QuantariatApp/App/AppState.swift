@@ -6,6 +6,7 @@ public enum SidebarTab: String, CaseIterable, Identifiable {
     case universe = "Universe"
     case jobs = "Jobs & Tasks"
     case algos = "Algorithms (R)"
+    case news = "News"
     case llmGate = "LLM Gate"
     case brokerRisk = "Broker & Risk"
     case publish = "Publish"
@@ -19,6 +20,7 @@ public enum SidebarTab: String, CaseIterable, Identifiable {
         case .universe: return "list.bullet.rectangle"
         case .jobs: return "clock.arrow.2.circlepath"
         case .algos: return "function"
+        case .news: return "newspaper"
         case .llmGate: return "terminal.fill"
         case .brokerRisk: return "shield.checkered"
         case .publish: return "globe"
@@ -42,6 +44,8 @@ public final class AppState {
     public var llmConfig: LlmConfigSnapshot?
     public var riskConfig: RiskConfigSnapshot?
     public var publishConfig: PublishConfigSnapshot?
+    public var newsConfig: NewsConfigSnapshot?
+    public var newsHeadlines: [NewsHeadlineItem] = []
     public var secretsStatus: SecretsStatusResponse?
     public var logs: [String] = []
     public var feedbackMessage: String?
@@ -68,6 +72,8 @@ public final class AppState {
                 let lc = try c.fetchConfig()
                 let rc = try c.fetchRiskConfig()
                 let pc = try c.fetchPublishConfig()
+                let nc = try c.fetchNewsConfig()
+                let nh = try c.fetchNews()
                 let ss = try c.fetchSecretsStatus()
                 let lo = try c.fetchLogs()
                 await MainActor.run {
@@ -81,6 +87,8 @@ public final class AppState {
                     self.llmConfig = lc
                     self.riskConfig = rc
                     self.publishConfig = pc
+                    self.newsConfig = nc
+                    self.newsHeadlines = nh
                     self.secretsStatus = ss
                     self.logs = lo
                     self.isConnected = true
@@ -237,6 +245,30 @@ public final class AppState {
             lastError = nil
         } catch {
             lastError = error.localizedDescription
+        }
+    }
+
+    public func saveNewsConfig(_ req: NewsConfigSnapshot) {
+        do {
+            newsConfig = try client.saveNewsConfig(req)
+            feedbackMessage = "Saved news source settings"
+            lastError = nil
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func testRssFeed(url: String, completion: @escaping @MainActor (RssTestResponse) -> Void) {
+        let c = client
+        Task.detached(priority: .userInitiated) {
+            do {
+                let res = try c.testRssFeed(url: url)
+                await MainActor.run { completion(res) }
+            } catch {
+                await MainActor.run {
+                    completion(RssTestResponse(ok: false, itemCount: 0, sampleTitles: [], error: error.localizedDescription))
+                }
+            }
         }
     }
 

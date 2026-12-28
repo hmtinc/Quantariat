@@ -135,6 +135,40 @@ final class QuantariatAppTests: XCTestCase {
         XCTAssertEqual(decoded.marketHours?[1].isOpen, false)
     }
 
+    func testDecodeNewsConfigAndHeadlines() throws {
+        let cfgJson = """
+        {
+          "yahoo_news_enabled": true,
+          "rss_enabled": true,
+          "rss_feeds": [
+            {"url": "https://feeds.bbci.co.uk/news/business/rss.xml", "tag": "BBC Business"},
+            "https://www.cbc.ca/webfeed/rss/rss-business"
+          ],
+          "include_general_macro": true,
+          "lookback_hours": 48,
+          "max_headlines_per_ticker": 5,
+          "max_market_headlines": 4,
+          "news_char_budget": 6000
+        }
+        """.data(using: .utf8)!
+        let cfg = try JSONDecoder().decode(NewsConfigSnapshot.self, from: cfgJson)
+        XCTAssertTrue(cfg.yahooNewsEnabled)
+        XCTAssertTrue(cfg.rssEnabled)
+        XCTAssertEqual(cfg.rssFeeds.count, 2)
+        XCTAssertEqual(cfg.rssFeeds[0].tag, "BBC Business")
+        XCTAssertEqual(cfg.rssFeeds[1].url, "https://www.cbc.ca/webfeed/rss/rss-business")
+        XCTAssertEqual(cfg.rssFeeds[1].tag, "")
+        XCTAssertEqual(cfg.maxMarketHeadlines, 4)
+
+        let hJson = """
+        [{"ticker":"MARKET","source":"rss","title":"Fed holds rates","url":"https://example.com/1","published_at":100,"fetched_at":120}]
+        """.data(using: .utf8)!
+        let items = try JSONDecoder().decode([NewsHeadlineItem].self, from: hJson)
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items[0].ticker, "MARKET")
+        XCTAssertEqual(items[0].source, "rss")
+    }
+
     func testDaemonManagerBinaryResolution() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("quantariat_dm_\(UUID().uuidString)")
         let helpers = tmp.appendingPathComponent("Contents/Helpers")

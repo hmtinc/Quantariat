@@ -354,6 +354,7 @@ int runDaemon(quantariat::Config& cfg,
     scheduler.registerJob({"scan-tier2", "scan", {"--tier=2"}, cfg.tier2IntervalSec, true, 0});
     scheduler.registerJob({"llm-gate", "llm-gate", {}, cfg.tier2IntervalSec, cfg.activeBrokerMode == "paper", 0});
     scheduler.registerJob({"publish", "publish", {}, cfg.publishIntervalSec, cfg.publishEnabled, 0});
+    scheduler.registerJob({"news-refresh", "news-refresh", {}, cfg.newsIntervalSec, true, 0});
 
     std::atomic<bool> paused{false};
     gStopDaemon.store(false);
@@ -483,6 +484,9 @@ int runDaemon(quantariat::Config& cfg,
                                   " exited code=" + std::to_string(f.exitCode));
         }
         if (!paused.load()) {
+            // Keep scheduler aligned with runtime UI toggles saved via LocalApiServer.
+            scheduler.setEnabled("publish", cfg.publishEnabled);
+            scheduler.setEnabled("llm-gate", cfg.activeBrokerMode == "paper");
             for (const auto& due : scheduler.dueJobs(quantariat::nowUnixSeconds())) {
                 // Skip automatic spawns if job already running
                 bool running = false;
@@ -502,6 +506,71 @@ int runDaemon(quantariat::Config& cfg,
     return 0;
 }
 
+int refreshNewsForTickers(const quantariat::Config& cfg,
+                          quantariat::SqliteDatabase& db,
+                          quantariat::Logger& logger,
+                          const std::vector<std::string>& tickers) {
+    if (!cfg.yahooNewsEnabled && !cfg.rssEnabled) {
+        return 0;
+    }
+    quantariat::NewsRepo nRepo(db);
+    const int64_t nowTs = quantariat::nowUnixSeconds();
+    const int64_t sinceUnix = nowTs - static_cast<int64_t>(std::max(1, cfg.newsLookbackHours)) * 3600;
+    int totalSaved = 0;
+
+    if (cfg.yahooNewsEnabled) {
+        quantariat::YahooNewsSource yahooNews;
+        int yahooCount = 0;
+        for (const auto& t : tickers) {
+            if (t.empty() || t == "MARKET") continue;
+            auto items = yahooNews.fetchHeadlines(t, sinceUnix);
+            for (const auto& h : items) {
+                nRepo.insertIgnore(h);
+                ++yahooCount;
+            }
+        }
+        totalSaved += yahooCount;
+        logger.info("news", "Yahoo news fetched " + std::to_string(yahooCount) +
+                            " headline(s) across " + std::to_string(tickers.size()) + " ticker(s)");
+    }
+
+    if (cfg.rssEnabled && !cfg.rssFeeds.empty()) {
+        quantariat::RssNewsSource rssNews(cfg.rssFeeds);
+        auto items = rssNews.fetchAllClassified(tickers, sinceUnix, cfg.includeGeneralMacro);
+        for (const auto& h : items) {
+            nRepo.insertIgnore(h);
+        }
+        totalSaved += static_cast<int>(items.size());
+        logger.info("news", "RSS news fetched " + std::to_string(items.size()) +
+                            " classified headline(s) from " + std::to_string(cfg.rssFeeds.size()) + " feed(s)");
+    }
+    return totalSaved;
+}
+
+int runNewsRefresh(const quantariat::Config& cfg, quantariat::Logger& logger) {
+    quantariat::SqliteDatabase db(cfg.databasePath());
+    db.initSchema(cfg.startingCash, cfg.activeBrokerMode);
+    quantariat::EvalRepo eRepo(db);
+    quantariat::UniverseRepo uRepo(db);
+
+    std::vector<std::string> tickers;
+    for (const auto& e : eRepo.listLatestCombined(15)) {
+        tickers.push_back(e.ticker);
+    }
+    if (tickers.empty()) {
+        for (const auto& u : uRepo.listAllActive()) {
+            tickers.push_back(u.ticker);
+            if (tickers.size() >= 15) break;
+        }
+    }
+
+    int count = refreshNewsForTickers(cfg, db, logger, tickers);
+    std::cout << "quantariat news-refresh: processed " << count
+              << " headline(s) for " << tickers.size() << " ticker(s)"
+              << (cfg.rssEnabled ? " + RSS feeds" : "") << "\n";
+    return 0;
+}
+
 int runLlmGate(const quantariat::Config& cfg, quantariat::Logger& logger) {
     quantariat::RRuntimeCheck::verifyOrDie(cfg.rscriptPath);
     quantariat::SqliteDatabase db(cfg.databasePath());
@@ -518,9 +587,23 @@ int runLlmGate(const quantariat::Config& cfg, quantariat::Logger& logger) {
         return 0;
     }
 
-    std::map<std::string, std::vector<quantariat::Headline>> newsByTicker;
+    std::vector<std::string> shortlistTickers;
+    shortlistTickers.reserve(shortlist.size());
     for (const auto& e : shortlist) {
-        newsByTicker[e.ticker] = nRepo.listRecent(e.ticker, 5);
+        shortlistTickers.push_back(e.ticker);
+    }
+    const int fetchedNews = refreshNewsForTickers(cfg, db, logger, shortlistTickers);
+    if (fetchedNews > 0) {
+        std::cout << "Fetched " << fetchedNews << " headline(s) before LLM Gate.\n";
+    }
+
+    std::map<std::string, std::vector<quantariat::Headline>> newsByTicker;
+    const int perTickerCap = std::max(1, cfg.maxHeadlinesPerTicker);
+    for (const auto& e : shortlist) {
+        newsByTicker[e.ticker] = nRepo.listRecent(e.ticker, perTickerCap);
+    }
+    if (cfg.includeGeneralMacro && cfg.maxMarketHeadlines > 0) {
+        newsByTicker["MARKET"] = nRepo.listRecent("MARKET", cfg.maxMarketHeadlines);
     }
 
     std::vector<std::shared_ptr<quantariat::ILlmClient>> clients;
@@ -606,9 +689,16 @@ int runLlmGate(const quantariat::Config& cfg, quantariat::Logger& logger) {
         logger.info("llm-gate", msg);
     }
 
+    quantariat::NewsPromptLimits newsLimits;
+    newsLimits.includeGeneralMacro = cfg.includeGeneralMacro;
+    newsLimits.maxHeadlinesPerTicker = cfg.maxHeadlinesPerTicker;
+    newsLimits.maxMarketHeadlines = cfg.maxMarketHeadlines;
+    newsLimits.newsCharBudget = cfg.newsCharBudget;
+
     quantariat::LlmGate gate(effectiveMode, effectiveClients, &aRepo);
     auto res = gate.evaluateShortlist(
-        shortlist, newsByTicker, lRepo.getState(), lRepo.listOpenPositions(), gateNow, &exchangeByTicker);
+        shortlist, newsByTicker, lRepo.getState(), lRepo.listOpenPositions(),
+        gateNow, &exchangeByTicker, newsLimits);
     logger.info("llm-gate", "Completed run id=" + std::to_string(res.auditRunId) +
                             " proposals=" + std::to_string(res.proposals.size()));
 
@@ -650,11 +740,13 @@ int runLlmGate(const quantariat::Config& cfg, quantariat::Logger& logger) {
                                                 const bool isCad = ticker.size() > 3 &&
                                                                    ticker.substr(ticker.size() - 3) == ".TO";
                                                 const double pxCad = bars.back().c * (isCad ? 1.0 : usdCadRate);
-                                                return {ticker, pxCad, pxCad, pxCad, bars.back().t};
+                                                // Use current execution time so max_hold / min_hold measure actual hold duration.
+                                                return {ticker, pxCad, pxCad, pxCad, quantariat::nowUnixSeconds()};
                                             });
         quantariat::GuardrailConfig gCfg;
         gCfg.maxPctPerStock = cfg.maxPctPerStock;
         gCfg.minOrderDollars = cfg.minOrderDollars;
+        gCfg.minHoldHours = cfg.minHoldHours;
         gCfg.maxHoldHours = cfg.maxHoldHours;
         quantariat::RiskGuardrails guardrails(gCfg);
 
@@ -738,6 +830,9 @@ int main(int argc, char* argv[]) {
         }
         if (args.command == "llm-gate") {
             return runLlmGate(cfg, logger);
+        }
+        if (args.command == "news-refresh") {
+            return runNewsRefresh(cfg, logger);
         }
         if (args.command == "sync-broker") {
             return runSyncBroker(cfg, logger);

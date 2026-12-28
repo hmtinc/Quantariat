@@ -185,6 +185,11 @@ std::vector<Candle> BarRepo::getRecent(const std::string& ticker,
 
 void NewsRepo::insertIgnore(const Headline& h) {
     sqlite3* db = db_.rawHandle();
+    if (h.ticker == "MARKET") {
+        db_.exec(
+            "INSERT OR IGNORE INTO universe (ticker, exchange, tier, avg_dollar_vol, active, last_polled_at) "
+            "VALUES ('MARKET', 'MACRO', 'cold', 0, 0, 0);");
+    }
     const char* sql =
         "INSERT OR IGNORE INTO news (ticker, source, title, url, published_at, fetched_at) "
         "VALUES (?, ?, ?, ?, ?, ?);";
@@ -208,6 +213,54 @@ std::vector<Headline> NewsRepo::listRecent(const std::string& ticker, int limit)
     checkPrepare(db, sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr));
     sqlite3_bind_text(stmt, 1, ticker.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_int(stmt, 2, limit);
+
+    std::vector<Headline> out;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        Headline h;
+        h.ticker = colText(stmt, 0);
+        h.source = colText(stmt, 1);
+        h.title = colText(stmt, 2);
+        h.url = colText(stmt, 3);
+        h.publishedAt = sqlite3_column_int64(stmt, 4);
+        h.fetchedAt = sqlite3_column_int64(stmt, 5);
+        out.push_back(std::move(h));
+    }
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+std::vector<Headline> NewsRepo::listRecentStocks(int limit) {
+    sqlite3* db = db_.rawHandle();
+    const char* sql =
+        "SELECT ticker, source, title, url, published_at, fetched_at "
+        "FROM news WHERE ticker != 'MARKET' ORDER BY published_at DESC LIMIT ?;";
+    sqlite3_stmt* stmt = nullptr;
+    checkPrepare(db, sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr));
+    sqlite3_bind_int(stmt, 1, limit);
+
+    std::vector<Headline> out;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        Headline h;
+        h.ticker = colText(stmt, 0);
+        h.source = colText(stmt, 1);
+        h.title = colText(stmt, 2);
+        h.url = colText(stmt, 3);
+        h.publishedAt = sqlite3_column_int64(stmt, 4);
+        h.fetchedAt = sqlite3_column_int64(stmt, 5);
+        out.push_back(std::move(h));
+    }
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+std::vector<Headline> NewsRepo::listAllRecent(int limit) {
+    sqlite3* db = db_.rawHandle();
+    const char* sql =
+        "SELECT ticker, source, title, url, published_at, fetched_at "
+        "FROM news ORDER BY published_at DESC LIMIT ?;";
+    sqlite3_stmt* stmt = nullptr;
+    checkPrepare(db, sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr));
+    sqlite3_bind_int(stmt, 1, limit);
 
     std::vector<Headline> out;
     while (sqlite3_step(stmt) == SQLITE_ROW) {

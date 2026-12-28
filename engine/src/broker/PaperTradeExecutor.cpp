@@ -80,9 +80,11 @@ ExecutionSummary PaperTradeExecutor::execute(
     state = ledgerRepo.getState();
     std::set<std::string> heldTickers;
     std::map<std::string, double> heldQty;
+    std::map<std::string, PositionRecord> heldPos;
     for (const auto& p : openPositions) {
         heldTickers.insert(p.ticker);
         heldQty[p.ticker] = p.qty;
+        heldPos[p.ticker] = p;
     }
 
     std::map<std::string, double> gkyzByTicker;
@@ -96,6 +98,16 @@ ExecutionSummary PaperTradeExecutor::execute(
             if (!heldTickers.count(prop.ticker)) {
                 ++summary.skipped;
                 summary.lines.push_back("SKIP SELL " + prop.ticker + ": no open position");
+                continue;
+            }
+            if (!guardrails.meetsMinHold(heldPos[prop.ticker], nowUnix)) {
+                const double heldHrs = std::max(0.0, static_cast<double>(nowUnix - heldPos[prop.ticker].openedAt) / 3600.0);
+                ++summary.skipped;
+                std::ostringstream oss;
+                oss << std::fixed << std::setprecision(1)
+                    << "SKIP SELL " << prop.ticker << ": min_hold period not met ("
+                    << heldHrs << "h elapsed)";
+                summary.lines.push_back(oss.str());
                 continue;
             }
             auto ms = MarketHours::status(prop.ticker, lookupExchange(prop.ticker, exchangeByTicker), nowUnix);

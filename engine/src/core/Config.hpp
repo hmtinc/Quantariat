@@ -5,6 +5,11 @@
 
 namespace quantariat {
 
+struct RssFeedEntry {
+    std::string url;
+    std::string tag;
+};
+
 struct Config {
     // [general]
     std::string dataDir;
@@ -24,6 +29,7 @@ struct Config {
     int tier1IntervalSec = 300;
     int tier2IntervalSec = 3600;
     std::string tier3DailyEt = "16:30";
+    int newsIntervalSec = 3600;
     int publishIntervalSec = 1200;
     std::string brokerSyncDailyEt = "17:00";
 
@@ -31,6 +37,7 @@ struct Config {
     double startingCash = 5000.0;
     double maxPctPerStock = 0.10;
     double minOrderDollars = 250.0;
+    int minHoldHours = 4;
     int maxHoldHours = 72;
     double paperSlippageBps = 15.0;
     double smallCapSlippageBps = 30.0;
@@ -59,6 +66,16 @@ struct Config {
     bool publishEnabled = false;
     std::string gitRepoPath;
     std::string publishSubfolder = "quantariat";
+
+    // [news]
+    bool yahooNewsEnabled = true;
+    bool rssEnabled = false;
+    std::vector<RssFeedEntry> rssFeeds;
+    bool includeGeneralMacro = true;
+    int newsLookbackHours = 48;
+    int maxHeadlinesPerTicker = 5;
+    int maxMarketHeadlines = 5;
+    int newsCharBudget = 6000;
 
     // Resolved runtime metadata
     std::string loadedFrom;

@@ -23,10 +23,13 @@ struct QuantariatApp: App {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private weak var appState: AppState?
     private let daemonManager = DaemonManager()
     private var statusItem: NSStatusItem?
+    private var showMenuItem: NSMenuItem?
+    private var hideMenuItem: NSMenuItem?
+    private weak var mainWindow: NSWindow?
     private var bypassConfirmOnce = false
 
     func attach(appState: AppState) {
@@ -35,9 +38,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             setupMenuBarItem()
         }
         DispatchQueue.main.async {
-            for window in NSApplication.shared.windows where !(window is NSPanel) {
+            for window in NSApplication.shared.windows
+            where !(window is NSPanel) && window.styleMask.contains(.titled) && window.canBecomeMain {
                 window.delegate = self
+                self.mainWindow = window
             }
+            self.updateMenuVisibility()
         }
     }
 
@@ -93,19 +99,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         let menu = NSMenu()
+        menu.delegate = self
         let showItem = NSMenuItem(title: "Open Quantariat", action: #selector(showMainWindow), keyEquivalent: "o")
         showItem.target = self
         menu.addItem(showItem)
+        showMenuItem = showItem
 
         let hideItem = NSMenuItem(title: "Hide to Menu Bar", action: #selector(hideToMenuBar), keyEquivalent: "h")
         hideItem.target = self
         menu.addItem(hideItem)
+        hideMenuItem = hideItem
 
         menu.addItem(.separator())
 
         let scanItem = NSMenuItem(title: "Run Tier-1 Scan", action: #selector(runTier1Scan), keyEquivalent: "")
         scanItem.target = self
         menu.addItem(scanItem)
+
+        let newsItem = NSMenuItem(title: "Fetch News Now", action: #selector(fetchNewsNow), keyEquivalent: "")
+        newsItem.target = self
+        menu.addItem(newsItem)
 
         let publishItem = NSMenuItem(title: "Publish Website Now", action: #selector(publishWebsiteNow), keyEquivalent: "")
         publishItem.target = self
@@ -121,26 +134,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusItem = item
     }
 
-    @objc private func showMainWindow() {
-        NSApplication.shared.setActivationPolicy(.regular)
-        if let window = NSApplication.shared.windows.first(where: { !($0 is NSPanel) }) {
-            window.makeKeyAndOrderFront(nil)
+    private func mainAppWindows() -> [NSWindow] {
+        var found = NSApplication.shared.windows.filter { win in
+            !(win is NSPanel) && win.styleMask.contains(.titled) && win.canBecomeMain
         }
-        NSApplication.shared.activate(ignoringOtherApps: true)
-        Task { @MainActor in
-            appState?.refreshAll()
+        if let mw = mainWindow, !found.contains(where: { $0 === mw }) {
+            found.append(mw)
+        }
+        return found
+    }
+
+    private func updateMenuVisibility() {
+        let hasVisibleWindow = mainAppWindows().contains { $0.isVisible && !$0.isMiniaturized }
+        showMenuItem?.isHidden = hasVisibleWindow
+        hideMenuItem?.isHidden = !hasVisibleWindow
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        updateMenuVisibility()
+    }
+
+    @objc private func showMainWindow() {
+        DispatchQueue.main.async {
+            NSApplication.shared.setActivationPolicy(.regular)
+            NSApplication.shared.unhide(nil)
+            let targets = self.mainAppWindows()
+            for window in targets {
+                if window.isMiniaturized { window.deminiaturize(nil) }
+                window.orderFrontRegardless()
+                window.makeKeyAndOrderFront(nil)
+            }
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            self.updateMenuVisibility()
+            Task { @MainActor in
+                self.appState?.refreshAll()
+            }
         }
     }
 
     @objc private func hideToMenuBar() {
-        for window in NSApplication.shared.windows where !(window is NSPanel) {
+        for window in mainAppWindows() {
+            mainWindow = window
             window.orderOut(nil)
         }
+        updateMenuVisibility()
     }
 
     @objc private func runTier1Scan() {
         Task { @MainActor in
             appState?.triggerJob("scan-tier1")
+        }
+    }
+
+    @objc private func fetchNewsNow() {
+        Task { @MainActor in
+            appState?.triggerJob("news-refresh")
         }
     }
 
@@ -355,6 +403,7 @@ struct MainContentView: View {
                     case .universe: UniverseView(appState: appState)
                     case .jobs: JobsView(appState: appState)
                     case .algos: AlgosView(appState: appState)
+                    case .news: NewsView(appState: appState)
                     case .llmGate: LlmGateView(appState: appState)
                     case .brokerRisk: BrokerRiskView(appState: appState)
                     case .publish: PublishView(appState: appState)
