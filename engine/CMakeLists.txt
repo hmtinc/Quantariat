@@ -14,6 +14,7 @@ set(QUANTARIAT_CORE_SOURCES
     src/core/Config.cpp
     src/core/Json.cpp
     src/core/Logger.cpp
+    src/core/MarketHours.cpp
     src/core/SecretsStore.cpp
     src/storage/SqliteDatabase.cpp
     src/storage/Repositories.cpp
@@ -119,6 +120,11 @@ if(BUILD_TESTING)
     target_link_libraries(quantariat_tests_phase7 PRIVATE quantariat_core)
     target_compile_options(quantariat_tests_phase7 PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME phase7_unit_tests COMMAND quantariat_tests_phase7)
+
+    add_executable(quantariat_tests_market_hours tests/test_market_hours.cpp)
+    target_link_libraries(quantariat_tests_market_hours PRIVATE quantariat_core)
+    target_compile_options(quantariat_tests_market_hours PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME market_hours_unit_tests COMMAND quantariat_tests_market_hours)
 endif()
 
 install(TARGETS quantariat RUNTIME DESTINATION bin)

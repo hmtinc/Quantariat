@@ -60,14 +60,18 @@ LlmGateResult LlmGate::evaluateShortlist(
     const std::vector<EvaluationRecord>& shortlist,
     const std::map<std::string, std::vector<Headline>>& newsByTicker,
     const LedgerState& ledger,
-    const std::vector<PositionRecord>& openPositions) {
+    const std::vector<PositionRecord>& openPositions,
+    int64_t nowUnix,
+    const std::map<std::string, std::string>* exchangeByTicker) {
     LlmGateResult result;
     if (shortlist.empty() || clients_.empty()) {
         return result;
     }
 
+    const int64_t effectiveNow = nowUnix > 0 ? nowUnix : nowUnixSeconds();
     const std::string userPrompt =
-        PromptBuilder::buildShortlistPrompt(shortlist, newsByTicker, ledger, openPositions);
+        PromptBuilder::buildShortlistPrompt(
+            shortlist, newsByTicker, ledger, openPositions, effectiveNow, exchangeByTicker);
     const std::string sysPrompt = PromptBuilder::systemPrompt();
 
     std::vector<std::vector<LlmDecision>> parsedPerClient;
@@ -77,14 +81,16 @@ LlmGateResult LlmGate::evaluateShortlist(
         auto r1 = clients_[0]->complete(sysPrompt, userPrompt);
         result.rawResponses.push_back(r1);
         providerNames = clients_[0]->providerName();
-
-        std::string criticInput = userPrompt + "\nPRIMARY PROPOSALS:\n" + r1.text;
-        auto r2 = clients_[1]->complete(PromptBuilder::criticSystemPrompt(), criticInput);
-        result.rawResponses.push_back(r2);
-        providerNames += "," + clients_[1]->providerName();
-
         if (r1.ok) parsedPerClient.push_back(parseDecisions(r1.text));
-        if (r2.ok) parsedPerClient.push_back(parseDecisions(r2.text));
+
+        // Run all remaining enabled models (clients_[1..N-1]) as skeptical critics.
+        std::string criticInput = userPrompt + "\nPRIMARY PROPOSALS:\n" + r1.text;
+        for (size_t i = 1; i < clients_.size(); ++i) {
+            auto rc = clients_[i]->complete(PromptBuilder::criticSystemPrompt(), criticInput);
+            result.rawResponses.push_back(rc);
+            providerNames += "," + clients_[i]->providerName();
+            if (rc.ok) parsedPerClient.push_back(parseDecisions(rc.text));
+        }
     } else if (mode_ == "consensus") {
         for (size_t i = 0; i < clients_.size(); ++i) {
             if (i > 0) providerNames += ",";
@@ -108,7 +114,8 @@ LlmGateResult LlmGate::evaluateShortlist(
 
             bool approvedByAll = true;
             std::vector<std::string> approvals = {clients_[0]->providerName()};
-            if ((mode_ == "consensus" || mode_ == "critic") && parsedPerClient.size() > 1) {
+            if ((mode_ == "consensus" || mode_ == "critic") &&
+                parsedPerClient.size() == clients_.size() && parsedPerClient.size() > 1) {
                 for (size_t k = 1; k < parsedPerClient.size(); ++k) {
                     auto it = std::find_if(parsedPerClient[k].begin(), parsedPerClient[k].end(),
                                            [&](const LlmDecision& other) {

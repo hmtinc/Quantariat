@@ -1,5 +1,20 @@
 import Foundation
 
+public struct MarketSessionStatus: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { exchange }
+    public let exchange: String
+    public let session: String
+    public let isOpen: Bool
+    public let isRegular: Bool
+    public let detail: String
+
+    enum CodingKeys: String, CodingKey {
+        case exchange, session, detail
+        case isOpen = "is_open"
+        case isRegular = "is_regular"
+    }
+}
+
 public struct DaemonStatus: Codable, Equatable, Sendable {
     public let running: Bool
     public let paused: Bool
@@ -18,6 +33,9 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
     public let maxHoldHours: Int
     public let llmMode: String
     public let primaryProvider: String
+    public let blockClosedMarketTrades: Bool?
+    public let easternTime: String?
+    public let marketHours: [MarketSessionStatus]?
 
     enum CodingKeys: String, CodingKey {
         case running, paused
@@ -36,6 +54,9 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
         case maxHoldHours = "max_hold_hours"
         case llmMode = "llm_mode"
         case primaryProvider = "primary_provider"
+        case blockClosedMarketTrades = "block_closed_market_trades"
+        case easternTime = "eastern_time"
+        case marketHours = "market_hours"
     }
 }
 
@@ -167,44 +188,60 @@ public struct JobLogResponse: Codable, Equatable, Sendable {
 public struct LlmConfigSnapshot: Codable, Equatable, Sendable {
     public var llmMode: String
     public var primaryProvider: String
+    public var traderModel: String?
+    public var reducedLlmOffHours: Bool?
     public var agyEnabled: Bool
     public var agyPath: String
     public var agyFound: Bool
     public var agyResolvedPath: String
+    public var agyModels: [String]?
     public var claudeEnabled: Bool
     public var claudePath: String
     public var claudeFound: Bool
     public var claudeResolvedPath: String
+    public var claudeModels: [String]?
 
     enum CodingKeys: String, CodingKey {
         case llmMode = "llm_mode"
         case primaryProvider = "primary_provider"
+        case traderModel = "trader_model"
+        case reducedLlmOffHours = "reduced_llm_off_hours"
         case agyEnabled = "agy_enabled"
         case agyPath = "agy_path"
         case agyFound = "agy_found"
         case agyResolvedPath = "agy_resolved_path"
+        case agyModels = "agy_models"
         case claudeEnabled = "claude_enabled"
         case claudePath = "claude_path"
         case claudeFound = "claude_found"
         case claudeResolvedPath = "claude_resolved_path"
+        case claudeModels = "claude_models"
     }
 }
 
 public struct LlmConfigUpdateRequest: Codable, Sendable {
     public let agyEnabled: Bool
     public let agyPath: String
+    public let agyModels: [String]
     public let claudeEnabled: Bool
     public let claudePath: String
+    public let claudeModels: [String]
     public let llmMode: String
     public let primaryProvider: String
+    public let traderModel: String
+    public let reducedLlmOffHours: Bool
 
     enum CodingKeys: String, CodingKey {
         case agyEnabled = "agy_enabled"
         case agyPath = "agy_path"
+        case agyModels = "agy_models"
         case claudeEnabled = "claude_enabled"
         case claudePath = "claude_path"
+        case claudeModels = "claude_models"
         case llmMode = "llm_mode"
         case primaryProvider = "primary_provider"
+        case traderModel = "trader_model"
+        case reducedLlmOffHours = "reduced_llm_off_hours"
     }
 }
 
@@ -230,6 +267,8 @@ public struct RiskConfigSnapshot: Codable, Equatable, Sendable {
     public var maxHoldHours: Int
     public var paperSlippageBps: Double
     public var includeTsx: Bool
+    public var blockClosedMarketTrades: Bool?
+    public var universeSource: String?
 
     enum CodingKeys: String, CodingKey {
         case maxPctPerStock = "max_pct_per_stock"
@@ -237,6 +276,8 @@ public struct RiskConfigSnapshot: Codable, Equatable, Sendable {
         case maxHoldHours = "max_hold_hours"
         case paperSlippageBps = "paper_slippage_bps"
         case includeTsx = "include_tsx"
+        case blockClosedMarketTrades = "block_closed_market_trades"
+        case universeSource = "universe_source"
     }
 }
 

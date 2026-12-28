@@ -12,7 +12,9 @@ namespace quantariat {
 class SnapshotBuilder {
 public:
     static std::map<std::string, std::string> buildAllowlistedJson(SqliteDatabase& db,
-                                                                   const Config& cfg);
+                                                                   const Config& cfg,
+                                                                   double usdCadRate = 0.0);
+    static double resolveUsdCadRate(SqliteDatabase& db, double explicitRate = 0.0);
     static bool containsForbiddenSecretKey(const std::string& jsonText);
 };
 

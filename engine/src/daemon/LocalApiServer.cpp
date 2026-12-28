@@ -3,6 +3,8 @@
 #include "algos/AlgoRegistry.hpp"
 #include "algos/RRuntimeCheck.hpp"
 #include "core/Json.hpp"
+#include "core/Clock.hpp"
+#include "core/MarketHours.hpp"
 #include "data/UniverseManager.hpp"
 #include "llm/CliLlmClient.hpp"
 #include "storage/Repositories.hpp"
@@ -89,6 +91,23 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
         out["max_hold_hours"] = cfg_.maxHoldHours;
         out["llm_mode"] = cfg_.llmMode;
         out["primary_provider"] = cfg_.primaryProvider;
+        out["reduced_llm_off_hours"] = cfg_.reducedLlmOffHours;
+        out["block_closed_market_trades"] = cfg_.blockClosedMarketTrades;
+        {
+            const int64_t nowTs = nowUnixSeconds();
+            out["eastern_time"] = MarketHours::formatEasternTime(nowTs);
+            JsonValue::Array mhArr;
+            for (const auto& ms : MarketHours::allExchangeStatuses(nowTs)) {
+                JsonValue mObj;
+                mObj["exchange"] = ms.exchange;
+                mObj["session"] = ms.sessionLabel;
+                mObj["is_open"] = ms.isOpen;
+                mObj["is_regular"] = ms.isRegular;
+                mObj["detail"] = ms.detail;
+                mhArr.push_back(std::move(mObj));
+            }
+            out["market_hours"] = std::move(mhArr);
+        }
         return {200, out.dump(false)};
     }
 
@@ -481,17 +500,31 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
         out["max_hold_hours"] = cfg_.maxHoldHours;
         out["paper_slippage_bps"] = cfg_.paperSlippageBps;
         out["include_tsx"] = cfg_.includeTsx;
+        out["block_closed_market_trades"] = cfg_.blockClosedMarketTrades;
         out["llm_mode"] = cfg_.llmMode;
         out["primary_provider"] = cfg_.primaryProvider;
+        out["trader_model"] = cfg_.traderModel;
+        out["reduced_llm_off_hours"] = cfg_.reducedLlmOffHours;
         out["agy_enabled"] = cfg_.agyEnabled;
         out["agy_path"] = cfg_.agyPath;
         out["agy_found"] = CliLlmClient::binaryExists(cfg_.agyPath);
         out["agy_resolved_path"] = CliLlmClient::resolveBinaryPath(cfg_.agyPath);
+        {
+            JsonValue::Array mArr;
+            for (const auto& m : cfg_.agyModels) mArr.emplace_back(m);
+            out["agy_models"] = std::move(mArr);
+        }
         out["claude_enabled"] = cfg_.claudeEnabled;
         out["claude_path"] = cfg_.claudePath;
         out["claude_found"] = CliLlmClient::binaryExists(cfg_.claudePath);
         out["claude_resolved_path"] = CliLlmClient::resolveBinaryPath(cfg_.claudePath);
+        {
+            JsonValue::Array cArr;
+            for (const auto& m : cfg_.claudeModels) cArr.emplace_back(m);
+            out["claude_models"] = std::move(cArr);
+        }
         out["active_broker_mode"] = cfg_.activeBrokerMode;
+        out["universe_source"] = UniverseManager::readSourceMode(cfg_);
         out["publish_enabled"] = cfg_.publishEnabled;
         out["git_repo_path"] = cfg_.gitRepoPath;
         out["publish_subfolder"] = cfg_.publishSubfolder;
@@ -552,6 +585,10 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
             if (req.contains("include_tsx")) {
                 cfg_.includeTsx = req.at("include_tsx").asBool(cfg_.includeTsx);
             }
+            if (req.contains("block_closed_market_trades")) {
+                cfg_.blockClosedMarketTrades =
+                    req.at("block_closed_market_trades").asBool(cfg_.blockClosedMarketTrades);
+            }
 
             auto overridePath = std::filesystem::path(cfg_.resolvedDataDir()) / "risk_config.json";
             std::error_code ec;
@@ -562,6 +599,7 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
             saved["max_hold_hours"] = cfg_.maxHoldHours;
             saved["paper_slippage_bps"] = cfg_.paperSlippageBps;
             saved["include_tsx"] = cfg_.includeTsx;
+            saved["block_closed_market_trades"] = cfg_.blockClosedMarketTrades;
             std::ofstream outFile(overridePath, std::ios::trunc);
             if (outFile.is_open()) {
                 outFile << saved.dump(true) << "\n";
@@ -581,10 +619,39 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
             JsonValue req = JsonValue::parse(body);
             if (req.contains("agy_enabled")) cfg_.agyEnabled = req.at("agy_enabled").asBool(cfg_.agyEnabled);
             if (req.contains("agy_path")) cfg_.agyPath = req.at("agy_path").asString();
+            if (req.contains("agy_models") && req.at("agy_models").isArray()) {
+                cfg_.agyModels.clear();
+                for (const auto& m : req.at("agy_models").asArray()) {
+                    if (m.isString() && !m.asString().empty()) {
+                        cfg_.agyModels.push_back(m.asString());
+                    }
+                }
+            }
             if (req.contains("claude_enabled")) cfg_.claudeEnabled = req.at("claude_enabled").asBool(cfg_.claudeEnabled);
             if (req.contains("claude_path")) cfg_.claudePath = req.at("claude_path").asString();
+            if (req.contains("claude_models") && req.at("claude_models").isArray()) {
+                cfg_.claudeModels.clear();
+                for (const auto& m : req.at("claude_models").asArray()) {
+                    if (m.isString() && !m.asString().empty()) {
+                        cfg_.claudeModels.push_back(m.asString());
+                    }
+                }
+            }
             if (req.contains("llm_mode")) cfg_.llmMode = req.at("llm_mode").asString();
             if (req.contains("primary_provider")) cfg_.primaryProvider = req.at("primary_provider").asString();
+            if (req.contains("trader_model")) cfg_.traderModel = req.at("trader_model").asString();
+            if (req.contains("reduced_llm_off_hours")) {
+                cfg_.reducedLlmOffHours =
+                    req.at("reduced_llm_off_hours").asBool(cfg_.reducedLlmOffHours);
+            }
+
+            // Enforce only 1 active CLI provider at a time (keep primary_provider if both true).
+            if (cfg_.agyEnabled && cfg_.claudeEnabled) {
+                if (cfg_.primaryProvider == "claude") cfg_.agyEnabled = false;
+                else cfg_.claudeEnabled = false;
+            }
+            if (cfg_.agyEnabled) cfg_.primaryProvider = "agy";
+            else if (cfg_.claudeEnabled) cfg_.primaryProvider = "claude";
 
             cfg_.enabledProviders.clear();
             if (cfg_.agyEnabled) cfg_.enabledProviders.push_back("agy");
@@ -594,21 +661,30 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
             auto overridePath = std::filesystem::path(cfg_.resolvedDataDir()) / "llm_config.json";
             std::error_code ec;
             std::filesystem::create_directories(overridePath.parent_path(), ec);
+            JsonValue::Array savedModels;
+            for (const auto& m : cfg_.agyModels) savedModels.emplace_back(m);
+            JsonValue::Array savedClaudeModels;
+            for (const auto& m : cfg_.claudeModels) savedClaudeModels.emplace_back(m);
             JsonValue saved;
             saved["agy_enabled"] = cfg_.agyEnabled;
             saved["agy_path"] = cfg_.agyPath;
+            saved["agy_models"] = savedModels;
             saved["claude_enabled"] = cfg_.claudeEnabled;
             saved["claude_path"] = cfg_.claudePath;
+            saved["claude_models"] = savedClaudeModels;
             saved["llm_mode"] = cfg_.llmMode;
             saved["primary_provider"] = cfg_.primaryProvider;
+            saved["trader_model"] = cfg_.traderModel;
+            saved["reduced_llm_off_hours"] = cfg_.reducedLlmOffHours;
             std::ofstream outFile(overridePath, std::ios::trunc);
             if (outFile.is_open()) {
                 outFile << saved.dump(true) << "\n";
             }
 
-            logger_.info("llm-config", "Updated local CLI LLM settings (agy=" +
-                                       std::string(cfg_.agyEnabled ? "on" : "off") +
-                                       ", claude=" + std::string(cfg_.claudeEnabled ? "on" : "off") + ")");
+            logger_.info("llm-config", "Updated local CLI LLM settings (provider=" +
+                                       cfg_.primaryProvider +
+                                       ", agy_models=" + std::to_string(cfg_.agyModels.size()) +
+                                       ", claude_models=" + std::to_string(cfg_.claudeModels.size()) + ")");
 
             JsonValue out;
             out["ok"] = true;
@@ -616,12 +692,16 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
             out["agy_path"] = cfg_.agyPath;
             out["agy_found"] = CliLlmClient::binaryExists(cfg_.agyPath);
             out["agy_resolved_path"] = CliLlmClient::resolveBinaryPath(cfg_.agyPath);
+            out["agy_models"] = std::move(savedModels);
             out["claude_enabled"] = cfg_.claudeEnabled;
             out["claude_path"] = cfg_.claudePath;
             out["claude_found"] = CliLlmClient::binaryExists(cfg_.claudePath);
             out["claude_resolved_path"] = CliLlmClient::resolveBinaryPath(cfg_.claudePath);
+            out["claude_models"] = std::move(savedClaudeModels);
             out["llm_mode"] = cfg_.llmMode;
             out["primary_provider"] = cfg_.primaryProvider;
+            out["trader_model"] = cfg_.traderModel;
+            out["reduced_llm_off_hours"] = cfg_.reducedLlmOffHours;
             return {200, out.dump(false)};
         } catch (const std::exception& ex) {
             return {400, std::string("{\"ok\":false,\"error\":\"") +

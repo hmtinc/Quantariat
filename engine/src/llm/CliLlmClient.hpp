@@ -28,7 +28,8 @@ public:
 
     CliLlmClient(std::string provider,
                  std::string binaryPath,
-                 ExecFn execFn = nullptr);
+                 ExecFn execFn = nullptr,
+                 std::string model = "");
 
     std::string providerName() const override { return provider_; }
     LlmResponse complete(const std::string& systemPrompt,
@@ -43,6 +44,7 @@ private:
     std::string provider_;
     std::string binaryPath_;
     ExecFn execFn_;
+    std::string model_;
 };
 
 }  // namespace quantariat

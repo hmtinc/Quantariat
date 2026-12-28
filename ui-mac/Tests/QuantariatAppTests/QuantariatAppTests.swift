@@ -61,6 +61,7 @@ final class QuantariatAppTests: XCTestCase {
         {
           "llm_mode": "consensus",
           "primary_provider": "agy",
+          "reduced_llm_off_hours": true,
           "agy_enabled": true,
           "agy_path": "agy",
           "agy_found": true,
@@ -77,6 +78,7 @@ final class QuantariatAppTests: XCTestCase {
         XCTAssertTrue(decoded.agyFound)
         XCTAssertFalse(decoded.claudeEnabled)
         XCTAssertEqual(decoded.llmMode, "consensus")
+        XCTAssertEqual(decoded.reducedLlmOffHours, true)
         XCTAssertEqual(decoded.agyResolvedPath, "/Users/harsh/.local/bin/agy")
     }
 
@@ -90,11 +92,47 @@ final class QuantariatAppTests: XCTestCase {
         XCTAssertEqual(uItems[0].exchange, "TSX")
 
         let rJson = """
-        {"max_pct_per_stock":0.10,"min_order_dollars":250,"max_hold_hours":72,"paper_slippage_bps":15,"include_tsx":true}
+        {"max_pct_per_stock":0.10,"min_order_dollars":250,"max_hold_hours":72,"paper_slippage_bps":15,"include_tsx":true,"block_closed_market_trades":true}
         """.data(using: .utf8)!
         let risk = try JSONDecoder().decode(RiskConfigSnapshot.self, from: rJson)
         XCTAssertEqual(risk.maxHoldHours, 72)
         XCTAssertTrue(risk.includeTsx)
+        XCTAssertEqual(risk.blockClosedMarketTrades, true)
+    }
+
+    func testDecodeMarketHoursInStatus() throws {
+        let json = """
+        {
+          "running": true,
+          "paused": false,
+          "broker_mode": "paper",
+          "cash_available": 5000.0,
+          "equity_total": 5000.0,
+          "universe_count": 18,
+          "bar_count": 100,
+          "evaluation_count": 10,
+          "open_positions": 0,
+          "trades_count": 0,
+          "rscript_ok": true,
+          "rscript_version": "Rscript 4.4.2",
+          "max_pct_per_stock": 0.10,
+          "min_order_dollars": 250.0,
+          "max_hold_hours": 72,
+          "llm_mode": "single",
+          "primary_provider": "agy",
+          "block_closed_market_trades": false,
+          "eastern_time": "Sun 2026-12-27 22:58 EST",
+          "market_hours": [
+            {"exchange":"NASDAQ","session":"EXTENDED_23_5","is_open":true,"is_regular":false,"detail":"23/5"},
+            {"exchange":"NYSE","session":"CLOSED","is_open":false,"is_regular":false,"detail":"weekend"}
+          ]
+        }
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(DaemonStatus.self, from: json)
+        XCTAssertEqual(decoded.marketHours?.count, 2)
+        XCTAssertEqual(decoded.marketHours?[0].session, "EXTENDED_23_5")
+        XCTAssertEqual(decoded.marketHours?[0].isOpen, true)
+        XCTAssertEqual(decoded.marketHours?[1].isOpen, false)
     }
 
     func testDaemonManagerBinaryResolution() throws {

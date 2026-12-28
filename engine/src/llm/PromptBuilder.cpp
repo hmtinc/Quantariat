@@ -1,5 +1,7 @@
 #include "llm/PromptBuilder.hpp"
 
+#include "core/MarketHours.hpp"
+
 #include <iomanip>
 #include <sstream>
 
@@ -32,9 +34,18 @@ std::string PromptBuilder::buildShortlistPrompt(
     const std::vector<EvaluationRecord>& shortlist,
     const std::map<std::string, std::vector<Headline>>& newsByTicker,
     const LedgerState& ledger,
-    const std::vector<PositionRecord>& openPositions) {
+    const std::vector<PositionRecord>& openPositions,
+    int64_t nowUnix,
+    const std::map<std::string, std::string>* exchangeByTicker) {
     std::ostringstream oss;
     oss << std::fixed;
+    if (nowUnix > 0) {
+        oss << "MARKET HOURS (" << MarketHours::formatEasternTime(nowUnix) << "):\n";
+        for (const auto& ms : MarketHours::allExchangeStatuses(nowUnix)) {
+            oss << "- " << ms.exchange << ": " << ms.sessionLabel << " (" << ms.detail << ")\n";
+        }
+        oss << "\n";
+    }
     oss << "PORTFOLIO SNAPSHOT:\n"
         << "- Mode: " << ledger.activeMode << "\n"
         << "- Cash Available: $" << std::setprecision(2) << ledger.cashAvailable << "\n"
@@ -53,7 +64,18 @@ std::string PromptBuilder::buildShortlistPrompt(
 
     oss << "\nSHORTLIST CANDIDATES:\n";
     for (const auto& e : shortlist) {
+        std::string sessionTag;
+        if (nowUnix > 0) {
+            std::string ex;
+            if (exchangeByTicker) {
+                auto it = exchangeByTicker->find(e.ticker);
+                if (it != exchangeByTicker->end()) ex = it->second;
+            }
+            auto ms = MarketHours::status(e.ticker, ex, nowUnix);
+            sessionTag = " | session=" + ms.exchange + ":" + ms.sessionLabel;
+        }
         oss << "- " << e.ticker
+            << sessionTag
             << " | score=" << std::setprecision(1) << e.score
             << " | verdict=" << e.verdict
             << " | consensus=" << std::setprecision(0) << (e.consensusPct * 100.0) << "%"

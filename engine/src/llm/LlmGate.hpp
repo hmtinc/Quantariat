@@ -35,7 +35,9 @@ public:
         const std::vector<EvaluationRecord>& shortlist,
         const std::map<std::string, std::vector<Headline>>& newsByTicker,
         const LedgerState& ledger,
-        const std::vector<PositionRecord>& openPositions);
+        const std::vector<PositionRecord>& openPositions,
+        int64_t nowUnix = 0,
+        const std::map<std::string, std::string>* exchangeByTicker = nullptr);
 
     static std::string extractJsonPayload(const std::string& rawText);
     static std::vector<LlmDecision> parseDecisions(const std::string& rawText);

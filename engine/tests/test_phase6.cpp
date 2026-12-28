@@ -79,6 +79,8 @@ void testSnapshotAllowlistAndDryRunPublish() {
     CHECK(portfolioJson.contains("unrealized_pnl"));
     CHECK(portfolioJson.contains("total_pnl"));
     CHECK(portfolioJson.contains("invested_value"));
+    CHECK(portfolioJson.at("base_currency").asString() == "CAD");
+    CHECK(portfolioJson.at("usd_cad_rate").asDouble() > 0.0);
 
     for (const auto& [name, content] : files) {
         CHECK(!quantariat::SnapshotBuilder::containsForbiddenSecretKey(content));
@@ -94,15 +96,15 @@ void testSnapshotAllowlistAndDryRunPublish() {
     auto destIndex = dir / "site" / "quantariat" / "index.html";
     CHECK(std::filesystem::exists(destIndex));
 
-    // Custom existing index.html must NOT be overwritten
+    // Subsequent publish ALWAYS overwrites index.html with latest build template
     {
-        std::ofstream(destIndex) << "<html>custom</html>";
+        std::ofstream(destIndex) << "<html>old-build</html>";
     }
     (void)pub.publishSnapshot(db, cfg, true);
     {
         std::ifstream in(destIndex);
         std::string contents((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        CHECK(contents == "<html>custom</html>");
+        CHECK(contents == "<html>template</html>");
     }
 
     int gitCalls = 0;

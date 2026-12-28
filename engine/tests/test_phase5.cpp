@@ -68,11 +68,12 @@ void testCliLlmClientMockExec() {
     quantariat::CliLlmClient agy("agy", "mock://agy", [&](const std::string& cmd) {
         capturedCmd = cmd;
         return std::make_pair(0, std::string("{\"decision\":\"approve\"}"));
-    });
+    }, "gemini-helium-medium");
     auto r1 = agy.complete("sys", "user prompt");
     CHECK(r1.ok);
     CHECK(r1.provider == "agy");
     CHECK(capturedCmd.find("mock://agy") != std::string::npos);
+    CHECK(capturedCmd.find("--model 'gemini-helium-medium'") != std::string::npos);
     CHECK(capturedCmd.find(" -p ") != std::string::npos);
 
     quantariat::CliLlmClient claude("claude", "mock://claude", [&](const std::string& cmd) {
@@ -148,6 +149,28 @@ void testLlmGateModesAndAuditLog() {
     // Audit table recorded both runs
     CHECK(aRepo.listRecent(10).size() == 2);
 
+    // Multi-critic mode: 1 proposer + 2 critics; vetoed if either critic vetoes
+    quantariat::LlmGate critic3Veto(
+        "critic",
+        {std::make_shared<MockLlmClient>("agy:m1", approveFence),
+         std::make_shared<MockLlmClient>("agy:m2", approveFence),
+         std::make_shared<MockLlmClient>("agy:m3", vetoJson)},
+        &aRepo);
+    auto rCritVeto = critic3Veto.evaluateShortlist({e}, {}, ledger, {});
+    CHECK(rCritVeto.rawResponses.size() == 3);
+    CHECK(rCritVeto.proposals.empty());
+
+    quantariat::LlmGate critic3Approve(
+        "critic",
+        {std::make_shared<MockLlmClient>("agy:m1", approveFence),
+         std::make_shared<MockLlmClient>("agy:m2", approveFence),
+         std::make_shared<MockLlmClient>("agy:m3", approveFence)},
+        &aRepo);
+    auto rCritOk = critic3Approve.evaluateShortlist({e}, {}, ledger, {});
+    CHECK(rCritOk.rawResponses.size() == 3);
+    CHECK(rCritOk.proposals.size() == 1);
+    CHECK(rCritOk.proposals[0].llmApprovals.size() == 3);
+
     std::filesystem::remove_all(dir, ec);
 }
 
@@ -168,13 +191,23 @@ void testConfigAndApiRoundTrip() {
     auto postBody = R"JSON({
       "agy_enabled": true,
       "agy_path": "/Users/test/.local/bin/agy",
+      "agy_models": ["gemini-helium-medium", "claude-opus-5-5-medium"],
       "claude_enabled": true,
       "claude_path": "/opt/homebrew/bin/claude",
+      "claude_models": ["opus", "sonnet"],
       "llm_mode": "consensus",
-      "primary_provider": "agy"
+      "primary_provider": "agy",
+      "trader_model": "claude-opus-5-5-medium"
     })JSON";
     CHECK(api.handleRequest("POST", "/config/llm", postBody).statusCode == 200);
-    CHECK(cfg.enabledProviders.size() == 2);
+    // Single-provider enforcement keeps only primary_provider (agy) enabled
+    CHECK(cfg.enabledProviders.size() == 1);
+    CHECK(cfg.agyEnabled == true);
+    CHECK(cfg.claudeEnabled == false);
+    CHECK(cfg.agyModels.size() == 2);
+    CHECK(cfg.claudeModels.size() == 2);
+    CHECK(cfg.claudeModels[0] == "opus");
+    CHECK(cfg.traderModel == "claude-opus-5-5-medium");
     CHECK(std::filesystem::exists(dir / "llm_config.json"));
 
     auto sec = quantariat::JsonValue::parse(api.handleRequest("GET", "/secrets/status", "").jsonBody);

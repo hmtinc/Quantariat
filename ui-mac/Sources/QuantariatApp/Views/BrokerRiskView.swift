@@ -12,6 +12,7 @@ struct BrokerRiskView: View {
     @State private var maxHoldText: String = "72"
     @State private var slippageText: String = "15"
     @State private var includeTsx: Bool = true
+    @State private var blockClosedMarketTrades: Bool = false
     @State private var loadedRisk: Bool = false
 
     var body: some View {
@@ -27,6 +28,29 @@ struct BrokerRiskView: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .background(Color.blue.opacity(0.15), in: Capsule())
+                    }
+                }
+
+                // Live exchange session status pills
+                if let hours = appState.status?.marketHours, !hours.isEmpty {
+                    HStack(spacing: 8) {
+                        ForEach(hours) { m in
+                            let color: Color = m.isRegular ? .green : (m.isOpen ? .orange : .secondary)
+                            let label = m.session == "EXTENDED_23_5" ? "23/5" : (m.isRegular ? "OPEN" : "CLOSED")
+                            Text("\(m.exchange): \(label)")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(color.opacity(0.18), in: Capsule())
+                                .foregroundStyle(color)
+                                .help(m.detail)
+                        }
+                        if let et = appState.status?.easternTime, !et.isEmpty {
+                            Text(et)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
                     }
                 }
 
@@ -98,7 +122,13 @@ struct BrokerRiskView: View {
                     }
 
                     HStack {
-                        Toggle("Include TSX (.TO) tickers", isOn: $includeTsx)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Toggle("Include TSX (.TO) tickers", isOn: $includeTsx)
+                            Toggle("Block paper trades when exchange is closed", isOn: $blockClosedMarketTrades)
+                            Text("When off, overnight fills on closed exchanges (NYSE/TSX) execute with a warning against the latest Yahoo Finance quote.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         Spacer()
                         Button("Save Guardrails") {
                             let req = RiskConfigSnapshot(
@@ -106,7 +136,8 @@ struct BrokerRiskView: View {
                                 minOrderDollars: max(1.0, Double(minOrderText) ?? 250.0),
                                 maxHoldHours: max(1, Int(maxHoldText) ?? 72),
                                 paperSlippageBps: max(0.0, Double(slippageText) ?? 15.0),
-                                includeTsx: includeTsx
+                                includeTsx: includeTsx,
+                                blockClosedMarketTrades: blockClosedMarketTrades
                             )
                             appState.saveRiskConfig(req)
                         }
@@ -180,5 +211,6 @@ struct BrokerRiskView: View {
         maxHoldText = "\(r.maxHoldHours)"
         slippageText = String(format: "%.0f", r.paperSlippageBps)
         includeTsx = r.includeTsx
+        blockClosedMarketTrades = r.blockClosedMarketTrades ?? false
     }
 }

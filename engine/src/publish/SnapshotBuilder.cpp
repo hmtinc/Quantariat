@@ -32,10 +32,22 @@ bool SnapshotBuilder::containsForbiddenSecretKey(const std::string& jsonText) {
     return false;
 }
 
+double SnapshotBuilder::resolveUsdCadRate(SqliteDatabase& db, double explicitRate) {
+    if (explicitRate > 0.0) return explicitRate;
+    BarRepo bRepo(db);
+    auto fxBars = bRepo.getRecent("CAD=X", "1d", 1);
+    if (!fxBars.empty() && fxBars.back().c > 0.0) {
+        return fxBars.back().c;
+    }
+    return 1.40;  // Sensible fallback if CAD=X hasn't been fetched yet
+}
+
 std::map<std::string, std::string> SnapshotBuilder::buildAllowlistedJson(SqliteDatabase& db,
-                                                                         const Config& cfg) {
+                                                                         const Config& cfg,
+                                                                         double usdCadRate) {
     std::map<std::string, std::string> files;
     const int64_t now = nowUnixSeconds();
+    const double fxRate = resolveUsdCadRate(db, usdCadRate);
     auto sum = db.summary();
 
     // 1. status.json
@@ -64,24 +76,29 @@ std::map<std::string, std::string> SnapshotBuilder::buildAllowlistedJson(SqliteD
         double totalUnrealized = 0.0;
         JsonValue::Array posArr;
         for (const auto& p : lRepo.listOpenPositions()) {
-            double currentPx = p.avgEntry;
+            const bool isCadStock = p.ticker.size() > 3 && p.ticker.substr(p.ticker.size() - 3) == ".TO";
+            const double toCad = isCadStock ? 1.0 : fxRate;
+            double currentPx = p.avgEntry / toCad;
             auto bars = bRepo.getRecent(p.ticker, "1d", 1);
             if (!bars.empty() && bars.back().c > 0.0) {
                 currentPx = bars.back().c;
             }
-            double marketVal = p.qty * currentPx;
-            double unrealized = p.qty * (currentPx - p.avgEntry);
-            totalMarketValue += marketVal;
-            totalUnrealized += unrealized;
+            double currentPxCad = currentPx * toCad;
+            double marketValCad = p.qty * currentPxCad;
+            double unrealizedCad = p.qty * (currentPxCad - p.avgEntry);
+            totalMarketValue += marketValCad;
+            totalUnrealized += unrealizedCad;
 
             JsonValue obj;
             obj["ticker"] = p.ticker;
+            obj["currency"] = isCadStock ? "CAD" : "USD";
             obj["broker"] = p.broker;
             obj["qty"] = p.qty;
             obj["avg_entry"] = p.avgEntry;
-            obj["current_price"] = currentPx;
-            obj["market_value"] = marketVal;
-            obj["unrealized_pnl"] = unrealized;
+            obj["current_price"] = currentPxCad;
+            obj["current_price_native"] = currentPx;
+            obj["market_value"] = marketValCad;
+            obj["unrealized_pnl"] = unrealizedCad;
             obj["opened_at"] = p.openedAt;
             obj["stop_price"] = p.stopPrice;
             obj["target_price"] = p.targetPrice;
@@ -92,6 +109,8 @@ std::map<std::string, std::string> SnapshotBuilder::buildAllowlistedJson(SqliteD
         JsonValue j;
         j["updated_at"] = formatUtcIso8601(now);
         j["active_mode"] = sum.ledger.activeMode;
+        j["base_currency"] = "CAD";
+        j["usd_cad_rate"] = fxRate;
         j["cash_available"] = sum.ledger.cashAvailable;
         j["invested_value"] = totalMarketValue;
         j["equity_total"] = markToMarketEquity;

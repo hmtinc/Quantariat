@@ -35,15 +35,20 @@ struct Config {
     double paperSlippageBps = 15.0;
     double smallCapSlippageBps = 30.0;
     double consensusMinPct = 0.45;
+    bool blockClosedMarketTrades = false;
 
     // [llm]
     std::string llmMode = "single";  // "single" | "consensus" | "critic"
     std::vector<std::string> enabledProviders = {"agy"};
     std::string primaryProvider = "agy";
+    std::string traderModel;  // optional explicit model ID placed at clients[0]
+    bool reducedLlmOffHours = false;
     bool agyEnabled = true;
     std::string agyPath = "agy";
+    std::vector<std::string> agyModels = {"gemini-helium-medium"};
     bool claudeEnabled = false;
     std::string claudePath = "claude";
+    std::vector<std::string> claudeModels = {"sonnet"};
     std::string ollamaEndpoint = "http://127.0.0.1:11434";
     std::string ollamaModel = "llama3.1:8b";
 

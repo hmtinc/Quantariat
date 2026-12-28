@@ -99,14 +99,19 @@ void applyKeyValue(Config& cfg,
         else if (key == "paper_slippage_bps") cfg.paperSlippageBps = std::stod(val);
         else if (key == "small_cap_slippage_bps") cfg.smallCapSlippageBps = std::stod(val);
         else if (key == "consensus_min_pct") cfg.consensusMinPct = std::stod(val);
+        else if (key == "block_closed_market_trades") cfg.blockClosedMarketTrades = parseBool(val);
     } else if (section == "llm") {
         if (key == "mode") cfg.llmMode = unquote(val);
         else if (key == "enabled_providers") cfg.enabledProviders = parseStringArray(val);
         else if (key == "primary_provider") cfg.primaryProvider = unquote(val);
+        else if (key == "trader_model") cfg.traderModel = unquote(val);
+        else if (key == "reduced_llm_off_hours") cfg.reducedLlmOffHours = parseBool(val);
         else if (key == "agy_enabled") cfg.agyEnabled = parseBool(val);
         else if (key == "agy_path") cfg.agyPath = unquote(val);
+        else if (key == "agy_models") cfg.agyModels = parseStringArray(val);
         else if (key == "claude_enabled") cfg.claudeEnabled = parseBool(val);
         else if (key == "claude_path") cfg.claudePath = unquote(val);
+        else if (key == "claude_models") cfg.claudeModels = parseStringArray(val);
         else if (key == "ollama_endpoint") cfg.ollamaEndpoint = unquote(val);
         else if (key == "ollama_model") cfg.ollamaModel = unquote(val);
     } else if (section == "broker") {
@@ -203,10 +208,30 @@ Config Config::loadFromFile(const std::string& path) {
     loadOverride("llm_config.json", [&](const JsonValue& j) {
         if (j.contains("agy_enabled")) cfg.agyEnabled = j.at("agy_enabled").asBool(cfg.agyEnabled);
         if (j.contains("agy_path")) cfg.agyPath = j.at("agy_path").asString();
+        if (j.contains("agy_models") && j.at("agy_models").isArray()) {
+            cfg.agyModels.clear();
+            for (const auto& m : j.at("agy_models").asArray()) {
+                if (m.isString() && !m.asString().empty()) {
+                    cfg.agyModels.push_back(m.asString());
+                }
+            }
+        }
         if (j.contains("claude_enabled")) cfg.claudeEnabled = j.at("claude_enabled").asBool(cfg.claudeEnabled);
         if (j.contains("claude_path")) cfg.claudePath = j.at("claude_path").asString();
+        if (j.contains("claude_models") && j.at("claude_models").isArray()) {
+            cfg.claudeModels.clear();
+            for (const auto& m : j.at("claude_models").asArray()) {
+                if (m.isString() && !m.asString().empty()) {
+                    cfg.claudeModels.push_back(m.asString());
+                }
+            }
+        }
         if (j.contains("llm_mode")) cfg.llmMode = j.at("llm_mode").asString();
         if (j.contains("primary_provider")) cfg.primaryProvider = j.at("primary_provider").asString();
+        if (j.contains("trader_model")) cfg.traderModel = j.at("trader_model").asString();
+        if (j.contains("reduced_llm_off_hours")) {
+            cfg.reducedLlmOffHours = j.at("reduced_llm_off_hours").asBool(cfg.reducedLlmOffHours);
+        }
         cfg.enabledProviders.clear();
         if (cfg.agyEnabled) cfg.enabledProviders.push_back("agy");
         if (cfg.claudeEnabled) cfg.enabledProviders.push_back("claude");
@@ -218,6 +243,9 @@ Config Config::loadFromFile(const std::string& path) {
         if (j.contains("max_hold_hours")) cfg.maxHoldHours = j.at("max_hold_hours").asInt(cfg.maxHoldHours);
         if (j.contains("paper_slippage_bps")) cfg.paperSlippageBps = j.at("paper_slippage_bps").asDouble(cfg.paperSlippageBps);
         if (j.contains("include_tsx")) cfg.includeTsx = j.at("include_tsx").asBool(cfg.includeTsx);
+        if (j.contains("block_closed_market_trades")) {
+            cfg.blockClosedMarketTrades = j.at("block_closed_market_trades").asBool(cfg.blockClosedMarketTrades);
+        }
     });
 
     loadOverride("publish_config.json", [&](const JsonValue& j) {

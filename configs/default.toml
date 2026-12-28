@@ -33,16 +33,20 @@ max_hold_hours = 72
 paper_slippage_bps = 15.0
 small_cap_slippage_bps = 30.0
 consensus_min_pct = 0.45
+block_closed_market_trades = false
 
 [llm]
 # Mode: "single" | "consensus" | "critic"
 mode = "single"
 enabled_providers = ["agy"]
 primary_provider = "agy"
+reduced_llm_off_hours = false
 agy_enabled = true
 agy_path = "agy"
+agy_models = ["gemini-helium-medium"]
 claude_enabled = false
 claude_path = "claude"
+claude_models = ["sonnet"]
 ollama_endpoint = "http://127.0.0.1:11434"
 ollama_model = "llama3.1:8b"
 

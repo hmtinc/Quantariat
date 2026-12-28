@@ -30,10 +30,12 @@ bool isExecutableFile(const std::filesystem::path& p) {
 
 CliLlmClient::CliLlmClient(std::string provider,
                            std::string binaryPath,
-                           ExecFn execFn)
+                           ExecFn execFn,
+                           std::string model)
     : provider_(std::move(provider)),
       binaryPath_(std::move(binaryPath)),
-      execFn_(execFn ? std::move(execFn) : ExecFn(defaultExec)) {}
+      execFn_(execFn ? std::move(execFn) : ExecFn(defaultExec)),
+      model_(std::move(model)) {}
 
 std::string CliLlmClient::resolveBinaryPath(const std::string& configuredPath) {
     if (configuredPath.empty()) return "";
@@ -108,8 +110,12 @@ LlmResponse CliLlmClient::complete(const std::string& systemPrompt,
         combinedPrompt = userPrompt;
     }
 
-    // Both `agy -p "<prompt>"` and `claude -p "<prompt>"` use -p for non-interactive print mode.
-    std::string cmd = shellQuoteSingle(resolved) + " -p " + shellQuoteSingle(combinedPrompt) + " 2>&1";
+    // Both `agy [--model <id>] -p "<prompt>"` and `claude -p "<prompt>"` use -p for non-interactive print mode.
+    std::string cmd = shellQuoteSingle(resolved);
+    if (!model_.empty()) {
+        cmd += " --model " + shellQuoteSingle(model_);
+    }
+    cmd += " -p " + shellQuoteSingle(combinedPrompt) + " 2>&1";
 
     auto [rc, output] = execFn_(cmd);
     if (rc != 0) {

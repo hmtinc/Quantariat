@@ -77,9 +77,9 @@ PublishResult GitSitePublisher::publishSnapshot(SqliteDatabase& db,
         ++res.filesWritten;
     }
 
-    // Auto-copy dashboard index.html if it doesn't exist yet in the target subfolder.
+    // Always copy latest dashboard index.html from the current build to target subfolder.
     fs::path destIndex = targetDir / "index.html";
-    if (!fs::exists(destIndex)) {
+    {
         std::vector<fs::path> candidates = {
             fs::path("web/index.html"),
             fs::path("../web/index.html"),
@@ -91,7 +91,7 @@ PublishResult GitSitePublisher::publishSnapshot(SqliteDatabase& db,
         }
         for (const auto& src : candidates) {
             if (fs::exists(src)) {
-                fs::copy_file(src, destIndex, fs::copy_options::skip_existing, ec);
+                fs::copy_file(src, destIndex, fs::copy_options::overwrite_existing, ec);
                 break;
             }
         }

@@ -4,7 +4,8 @@ import UniformTypeIdentifiers
 
 struct UniverseView: View {
     @Bindable var appState: AppState
-    @AppStorage("universeSourceMode") private var sourceMode: String = "limited"
+    @State private var sourceMode: String = "limited"
+    @State private var syncedFromDaemon: Bool = false
     @State private var tickersInput: String = ""
     @State private var selectedTier: String = "hot"
 
@@ -47,8 +48,12 @@ struct UniverseView: View {
                 .labelsHidden()
                 .frame(maxWidth: 380)
                 .onChange(of: sourceMode) { _, newMode in
+                    guard syncedFromDaemon else { return }
                     if newMode == "limited" || newMode == "full" {
-                        appState.applyUniversePreset(newMode)
+                        let daemonMode = appState.riskConfig?.universeSource ?? "limited"
+                        if newMode != daemonMode {
+                            appState.applyUniversePreset(newMode)
+                        }
                     }
                 }
                 Spacer()
@@ -136,6 +141,18 @@ struct UniverseView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear {
+            if let daemonMode = appState.riskConfig?.universeSource {
+                sourceMode = daemonMode
+            }
+            syncedFromDaemon = true
+        }
+        .onChange(of: appState.riskConfig?.universeSource) { _, newDaemonMode in
+            guard let newDaemonMode else { return }
+            if sourceMode != "custom" || newDaemonMode == "custom" {
+                sourceMode = newDaemonMode
+            }
+        }
     }
 
     private func add() {

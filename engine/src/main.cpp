@@ -8,6 +8,7 @@
 #include "core/Clock.hpp"
 #include "core/Config.hpp"
 #include "core/Logger.hpp"
+#include "core/MarketHours.hpp"
 #include "core/SecretsStore.hpp"
 #include "daemon/LocalApiServer.hpp"
 #include "daemon/ProcessRunner.hpp"
@@ -222,6 +223,16 @@ int runScan(const quantariat::Config& cfg,
 
     std::vector<quantariat::AlgoBatchItem> batch;
     const int64_t now = quantariat::nowUnixSeconds();
+
+    // Refresh Yahoo Finance USD/CAD FX rate (CAD=X) into bars table for CAD portfolio accounting.
+    {
+        auto fxBars = yahoo.fetchBars("CAD=X", "1d", now - 14LL * 86400LL);
+        if (!fxBars.empty()) {
+            uRepo.upsert({"CAD=X", "FX", quantariat::TickerTier::Cold, 0.0, false, now});
+            bRepo.upsertBatch("CAD=X", "1d", fxBars);
+            logger.info("fx", "Updated USD/CAD (CAD=X) = " + std::to_string(fxBars.back().c));
+        }
+    }
     for (auto& entry : tickers) {
         auto bars = yahoo.fetchBars(entry.ticker, "1d", now - 120LL * 86400LL);
         if (!bars.empty()) {
@@ -514,18 +525,90 @@ int runLlmGate(const quantariat::Config& cfg, quantariat::Logger& logger) {
 
     std::vector<std::shared_ptr<quantariat::ILlmClient>> clients;
     if (cfg.agyEnabled) {
-        clients.push_back(std::make_shared<quantariat::CliLlmClient>("agy", cfg.agyPath));
+        if (cfg.agyModels.empty()) {
+            clients.push_back(std::make_shared<quantariat::CliLlmClient>("agy", cfg.agyPath));
+        } else {
+            for (const auto& modelId : cfg.agyModels) {
+                clients.push_back(std::make_shared<quantariat::CliLlmClient>(
+                    "agy:" + modelId, cfg.agyPath, nullptr, modelId));
+            }
+        }
     }
     if (cfg.claudeEnabled) {
-        clients.push_back(std::make_shared<quantariat::CliLlmClient>("claude", cfg.claudePath));
+        if (cfg.claudeModels.empty()) {
+            clients.push_back(std::make_shared<quantariat::CliLlmClient>("claude", cfg.claudePath));
+        } else {
+            for (const auto& modelId : cfg.claudeModels) {
+                clients.push_back(std::make_shared<quantariat::CliLlmClient>(
+                    "claude:" + modelId, cfg.claudePath, nullptr, modelId));
+            }
+        }
     }
     if (clients.empty()) {
         std::cerr << "[ERROR] No LLM CLI provider enabled. Enable agy or claude in LLM Gate settings.\n";
         return 1;
     }
 
-    quantariat::LlmGate gate(cfg.llmMode, clients, &aRepo);
-    auto res = gate.evaluateShortlist(shortlist, newsByTicker, lRepo.getState(), lRepo.listOpenPositions());
+    // Place user-selected trader_model at index 0 so it acts as TRADER in single/critic modes.
+    if (!cfg.traderModel.empty()) {
+        auto it = std::find_if(clients.begin(), clients.end(),
+                               [&](const std::shared_ptr<quantariat::ILlmClient>& c) {
+                                   const std::string name = c->providerName();
+                                   return name == cfg.traderModel ||
+                                          name == "agy:" + cfg.traderModel ||
+                                          name == "claude:" + cfg.traderModel;
+                               });
+        if (it != clients.end() && it != clients.begin()) {
+            std::rotate(clients.begin(), it, it + 1);
+        }
+    }
+
+    quantariat::UniverseRepo uRepo(db);
+    std::map<std::string, std::string> exchangeByTicker;
+    for (const auto& ue : uRepo.listAllActive()) {
+        exchangeByTicker[ue.ticker] = ue.exchange;
+    }
+    const int64_t gateNow = quantariat::nowUnixSeconds();
+    std::string effectiveMode = cfg.llmMode;
+    auto effectiveClients = clients;
+
+    if (cfg.reducedLlmOffHours && quantariat::MarketHours::isOffHours(gateNow)) {
+        const size_t beforeCount = shortlist.size();
+        std::vector<quantariat::EvaluationRecord> openShortlist;
+        openShortlist.reserve(shortlist.size());
+        for (const auto& e : shortlist) {
+            std::string ex;
+            auto it = exchangeByTicker.find(e.ticker);
+            if (it != exchangeByTicker.end()) ex = it->second;
+            if (quantariat::MarketHours::status(e.ticker, ex, gateNow).isOpen) {
+                openShortlist.push_back(e);
+            }
+        }
+        effectiveMode = "single";
+        if (effectiveClients.size() > 1) {
+            effectiveClients.resize(1);
+        }
+        if (openShortlist.empty()) {
+            const std::string msg =
+                "Off-hours reduced mode (" + quantariat::MarketHours::formatEasternTime(gateNow) +
+                "): 0/" + std::to_string(beforeCount) + " shortlist tickers open — skipping LLM call.";
+            std::cout << "quantariat llm-gate: " << msg << "\n";
+            logger.info("llm-gate", msg);
+            return 0;
+        }
+        shortlist = std::move(openShortlist);
+        const std::string msg =
+            "Off-hours reduced mode (" + quantariat::MarketHours::formatEasternTime(gateNow) +
+            "): using single trader model (" + effectiveClients[0]->providerName() +
+            ") on " + std::to_string(shortlist.size()) + "/" + std::to_string(beforeCount) +
+            " open-market candidate(s).";
+        std::cout << msg << "\n";
+        logger.info("llm-gate", msg);
+    }
+
+    quantariat::LlmGate gate(effectiveMode, effectiveClients, &aRepo);
+    auto res = gate.evaluateShortlist(
+        shortlist, newsByTicker, lRepo.getState(), lRepo.listOpenPositions(), gateNow, &exchangeByTicker);
     logger.info("llm-gate", "Completed run id=" + std::to_string(res.auditRunId) +
                             " proposals=" + std::to_string(res.proposals.size()));
 
@@ -552,18 +635,22 @@ int runLlmGate(const quantariat::Config& cfg, quantariat::Logger& logger) {
                   << " — " << p.reason << "\n";
     }
 
-    // Execute approved proposals & max-hold exits automatically in paper mode.
+    // Execute approved proposals & max-hold exits automatically in paper mode (base currency: CAD).
     auto ledgerState = lRepo.getState();
     if (ledgerState.activeMode == "paper") {
         quantariat::BarRepo bRepo(db);
+        auto fxBars = bRepo.getRecent("CAD=X", "1d", 1);
+        const double usdCadRate = (!fxBars.empty() && fxBars.back().c > 0.0) ? fxBars.back().c : 1.40;
         quantariat::PaperBroker paperBroker(lRepo, cfg.paperSlippageBps,
                                             [&](const std::string& ticker) -> quantariat::Quote {
                                                 auto bars = bRepo.getRecent(ticker, "1d", 1);
                                                 if (bars.empty()) {
                                                     return {ticker, 0.0, 0.0, 0.0, 0};
                                                 }
-                                                double px = bars.back().c;
-                                                return {ticker, px, px, px, bars.back().t};
+                                                const bool isCad = ticker.size() > 3 &&
+                                                                   ticker.substr(ticker.size() - 3) == ".TO";
+                                                const double pxCad = bars.back().c * (isCad ? 1.0 : usdCadRate);
+                                                return {ticker, pxCad, pxCad, pxCad, bars.back().t};
                                             });
         quantariat::GuardrailConfig gCfg;
         gCfg.maxPctPerStock = cfg.maxPctPerStock;
@@ -572,7 +659,8 @@ int runLlmGate(const quantariat::Config& cfg, quantariat::Logger& logger) {
         quantariat::RiskGuardrails guardrails(gCfg);
 
         auto execSummary = quantariat::PaperTradeExecutor::execute(
-            res.proposals, shortlist, lRepo, paperBroker, guardrails, quantariat::nowUnixSeconds());
+            res.proposals, shortlist, lRepo, paperBroker, guardrails,
+            quantariat::nowUnixSeconds(), cfg.blockClosedMarketTrades, &exchangeByTicker);
         std::cout << "\n=== PAPER EXECUTIONS (buys=" << execSummary.buys
                   << ", sells=" << execSummary.sells
                   << ", skipped=" << execSummary.skipped << ") ===\n";

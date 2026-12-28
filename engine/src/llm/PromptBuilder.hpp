@@ -4,6 +4,7 @@
 #include "data/MarketData.hpp"
 #include "storage/Repositories.hpp"
 
+#include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
@@ -19,7 +20,9 @@ public:
         const std::vector<EvaluationRecord>& shortlist,
         const std::map<std::string, std::vector<Headline>>& newsByTicker,
         const LedgerState& ledger,
-        const std::vector<PositionRecord>& openPositions);
+        const std::vector<PositionRecord>& openPositions,
+        int64_t nowUnix = 0,
+        const std::map<std::string, std::string>* exchangeByTicker = nullptr);
 };
 
 }  // namespace quantariat

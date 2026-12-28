@@ -6,6 +6,7 @@
 #include "storage/Repositories.hpp"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -28,7 +29,9 @@ public:
         LedgerRepo& ledgerRepo,
         PaperBroker& broker,
         const RiskGuardrails& guardrails,
-        int64_t nowUnix);
+        int64_t nowUnix,
+        bool blockClosedMarket = false,
+        const std::map<std::string, std::string>* exchangeByTicker = nullptr);
 };
 
 }  // namespace quantariat

@@ -189,18 +189,26 @@ public final class AppState {
 
     public func saveLlmConfig(agyEnabled: Bool,
                               agyPath: String,
+                              agyModels: [String],
                               claudeEnabled: Bool,
                               claudePath: String,
+                              claudeModels: [String],
                               llmMode: String,
-                              primaryProvider: String) {
+                              primaryProvider: String,
+                              traderModel: String,
+                              reducedLlmOffHours: Bool = false) {
         do {
             let req = LlmConfigUpdateRequest(
                 agyEnabled: agyEnabled,
                 agyPath: agyPath.trimmingCharacters(in: .whitespacesAndNewlines),
+                agyModels: agyModels,
                 claudeEnabled: claudeEnabled,
                 claudePath: claudePath.trimmingCharacters(in: .whitespacesAndNewlines),
+                claudeModels: claudeModels,
                 llmMode: llmMode,
-                primaryProvider: primaryProvider
+                primaryProvider: primaryProvider,
+                traderModel: traderModel,
+                reducedLlmOffHours: reducedLlmOffHours
             )
             llmConfig = try client.saveLlmConfig(req)
             status = try client.fetchStatus()

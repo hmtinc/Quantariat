@@ -1,5 +1,7 @@
 #include "broker/PaperTradeExecutor.hpp"
 
+#include "core/MarketHours.hpp"
+
 #include <algorithm>
 #include <iomanip>
 #include <map>
@@ -7,6 +9,28 @@
 #include <sstream>
 
 namespace quantariat {
+namespace {
+
+std::string lookupExchange(const std::string& ticker,
+                           const std::map<std::string, std::string>* exchangeByTicker) {
+    if (exchangeByTicker) {
+        auto it = exchangeByTicker->find(ticker);
+        if (it != exchangeByTicker->end()) return it->second;
+    }
+    return "";
+}
+
+std::string marketSuffix(const MarketStatus& ms) {
+    if (ms.session == MarketSession::Extended23x5) {
+        return " [" + ms.exchange + " extended 23/5]";
+    }
+    if (!ms.isOpen) {
+        return " [warning: " + ms.exchange + " CLOSED]";
+    }
+    return "";
+}
+
+}  // namespace
 
 ExecutionSummary PaperTradeExecutor::execute(
     const std::vector<OrderProposal>& proposals,
@@ -14,7 +38,9 @@ ExecutionSummary PaperTradeExecutor::execute(
     LedgerRepo& ledgerRepo,
     PaperBroker& broker,
     const RiskGuardrails& guardrails,
-    int64_t nowUnix) {
+    int64_t nowUnix,
+    bool blockClosedMarket,
+    const std::map<std::string, std::string>* exchangeByTicker) {
     ExecutionSummary summary;
     auto state = ledgerRepo.getState();
     if (state.activeMode != "paper") {
@@ -27,13 +53,21 @@ ExecutionSummary PaperTradeExecutor::execute(
     auto openPositions = ledgerRepo.listOpenPositions();
     auto exits = guardrails.planMaxHoldExits(openPositions, nowUnix);
     for (const auto& ex : exits) {
+        auto ms = MarketHours::status(ex.ticker, lookupExchange(ex.ticker, exchangeByTicker), nowUnix);
+        if (blockClosedMarket && !ms.isOpen) {
+            ++summary.skipped;
+            summary.lines.push_back("SKIP SELL (max_hold) " + ex.ticker + ": " +
+                                    ms.exchange + " " + ms.detail);
+            continue;
+        }
         try {
             auto fill = broker.sell(ex.ticker, ex.qty);
             ++summary.sells;
             std::ostringstream oss;
             oss << std::fixed << std::setprecision(2)
                 << "SELL (max_hold) " << fill.ticker << " qty=" << std::setprecision(3) << fill.qty
-                << " @" << std::setprecision(2) << fill.price << " fee=$" << fill.fee;
+                << " @" << std::setprecision(2) << fill.price << " fee=$" << fill.fee
+                << marketSuffix(ms);
             summary.lines.push_back(oss.str());
         } catch (const std::exception& err) {
             ++summary.skipped;
@@ -64,6 +98,13 @@ ExecutionSummary PaperTradeExecutor::execute(
                 summary.lines.push_back("SKIP SELL " + prop.ticker + ": no open position");
                 continue;
             }
+            auto ms = MarketHours::status(prop.ticker, lookupExchange(prop.ticker, exchangeByTicker), nowUnix);
+            if (blockClosedMarket && !ms.isOpen) {
+                ++summary.skipped;
+                summary.lines.push_back("SKIP SELL " + prop.ticker + ": " +
+                                        ms.exchange + " " + ms.detail);
+                continue;
+            }
             try {
                 auto fill = broker.sell(prop.ticker, heldQty[prop.ticker]);
                 ++summary.sells;
@@ -72,7 +113,8 @@ ExecutionSummary PaperTradeExecutor::execute(
                 std::ostringstream oss;
                 oss << std::fixed << std::setprecision(2)
                     << "SELL (llm) " << fill.ticker << " qty=" << std::setprecision(3) << fill.qty
-                    << " @" << std::setprecision(2) << fill.price << " fee=$" << fill.fee;
+                    << " @" << std::setprecision(2) << fill.price << " fee=$" << fill.fee
+                    << marketSuffix(ms);
                 summary.lines.push_back(oss.str());
             } catch (const std::exception& err) {
                 ++summary.skipped;
@@ -85,6 +127,14 @@ ExecutionSummary PaperTradeExecutor::execute(
         if (heldTickers.count(prop.ticker)) {
             ++summary.skipped;
             summary.lines.push_back("SKIP BUY " + prop.ticker + ": position already open");
+            continue;
+        }
+
+        auto ms = MarketHours::status(prop.ticker, lookupExchange(prop.ticker, exchangeByTicker), nowUnix);
+        if (blockClosedMarket && !ms.isOpen) {
+            ++summary.skipped;
+            summary.lines.push_back("SKIP BUY " + prop.ticker + ": " +
+                                    ms.exchange + " " + ms.detail);
             continue;
         }
 
@@ -108,7 +158,8 @@ ExecutionSummary PaperTradeExecutor::execute(
             oss << std::fixed << std::setprecision(2)
                 << "BUY (llm) " << fill.ticker << " $" << dollars
                 << " qty=" << std::setprecision(3) << fill.qty
-                << " @" << std::setprecision(2) << fill.price << " fee=$" << fill.fee;
+                << " @" << std::setprecision(2) << fill.price << " fee=$" << fill.fee
+                << marketSuffix(ms);
             summary.lines.push_back(oss.str());
         } catch (const std::exception& err) {
             ++summary.skipped;
