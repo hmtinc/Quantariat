@@ -46,6 +46,7 @@ public final class AppState {
     public var logs: [String] = []
     public var feedbackMessage: String?
 
+    public var isRefreshing: Bool = false
     private let client: DaemonClient
 
     public init(client: DaemonClient = DaemonClient()) {
@@ -53,53 +54,91 @@ public final class AppState {
     }
 
     public func refreshAll() {
-        do {
-            status = try client.fetchStatus()
-            jobs = try client.fetchJobs()
-            algos = try client.fetchAlgos()
-            shortlist = try client.fetchShortlist()
-            ledger = try client.fetchLedger()
-            universe = try client.fetchUniverse()
-            llmConfig = try client.fetchConfig()
-            riskConfig = try client.fetchRiskConfig()
-            publishConfig = try client.fetchPublishConfig()
-            secretsStatus = try client.fetchSecretsStatus()
-            logs = try client.fetchLogs()
-            isConnected = true
-            lastError = nil
-        } catch {
-            isConnected = false
-            lastError = error.localizedDescription
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        let c = client
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let st = try c.fetchStatus()
+                let jb = try c.fetchJobs()
+                let al = try c.fetchAlgos()
+                let sl = try c.fetchShortlist()
+                let lg = try c.fetchLedger()
+                let un = try c.fetchUniverse()
+                let lc = try c.fetchConfig()
+                let rc = try c.fetchRiskConfig()
+                let pc = try c.fetchPublishConfig()
+                let ss = try c.fetchSecretsStatus()
+                let lo = try c.fetchLogs()
+                await MainActor.run {
+                    guard let self else { return }
+                    self.status = st
+                    self.jobs = jb
+                    self.algos = al
+                    self.shortlist = sl
+                    self.ledger = lg
+                    self.universe = un
+                    self.llmConfig = lc
+                    self.riskConfig = rc
+                    self.publishConfig = pc
+                    self.secretsStatus = ss
+                    self.logs = lo
+                    self.isConnected = true
+                    self.lastError = nil
+                    self.isRefreshing = false
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isConnected = false
+                    self.lastError = error.localizedDescription
+                    self.isRefreshing = false
+                }
+            }
         }
     }
 
     public func togglePause() {
         guard let current = status else { return }
-        do {
-            _ = try client.setPaused(!current.paused)
-            refreshAll()
-        } catch {
-            lastError = error.localizedDescription
+        let targetPaused = !current.paused
+        let c = client
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                _ = try c.setPaused(targetPaused)
+                await MainActor.run { self?.refreshAll() }
+            } catch {
+                await MainActor.run { self?.lastError = error.localizedDescription }
+            }
         }
     }
 
     public func triggerJob(_ jobId: String) {
-        do {
-            _ = try client.runJob(id: jobId)
-            feedbackMessage = "Triggered \(jobId)"
-            refreshAll()
-        } catch {
-            lastError = error.localizedDescription
+        let c = client
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                _ = try c.runJob(id: jobId)
+                await MainActor.run {
+                    self?.feedbackMessage = "Triggered \(jobId)"
+                    self?.refreshAll()
+                }
+            } catch {
+                await MainActor.run { self?.lastError = error.localizedDescription }
+            }
         }
     }
 
     public func killJob(pid: Int) {
-        do {
-            _ = try client.killJob(pid: pid)
-            feedbackMessage = "Sent SIGTERM to PID \(pid)"
-            refreshAll()
-        } catch {
-            lastError = error.localizedDescription
+        let c = client
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                _ = try c.killJob(pid: pid)
+                await MainActor.run {
+                    self?.feedbackMessage = "Stopped PID \(pid)"
+                    self?.refreshAll()
+                }
+            } catch {
+                await MainActor.run { self?.lastError = error.localizedDescription }
+            }
         }
     }
 

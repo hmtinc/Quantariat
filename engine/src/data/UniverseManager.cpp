@@ -1,5 +1,7 @@
 #include "data/UniverseManager.hpp"
 
+#include "core/Json.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -164,6 +166,49 @@ std::vector<UniverseEntry> UniverseManager::loadFromCsvFile(const std::string& p
     std::ostringstream oss;
     oss << in.rdbuf();
     return parseCsv(oss.str(), includeTsx);
+}
+
+std::string UniverseManager::readSourceMode(const Config& cfg) {
+    auto p = std::filesystem::path(cfg.resolvedDataDir()) / "universe_config.json";
+    if (!std::filesystem::exists(p)) return "limited";
+    std::ifstream in(p);
+    if (!in.is_open()) return "limited";
+    std::ostringstream oss;
+    oss << in.rdbuf();
+    try {
+        JsonValue j = JsonValue::parse(oss.str());
+        std::string mode = j.at("source_mode").asString();
+        if (mode == "full" || mode == "custom" || mode == "limited") return mode;
+    } catch (...) {
+    }
+    return "limited";
+}
+
+void UniverseManager::saveSourceMode(const Config& cfg, const std::string& mode) {
+    auto p = std::filesystem::path(cfg.resolvedDataDir()) / "universe_config.json";
+    std::error_code ec;
+    std::filesystem::create_directories(p.parent_path(), ec);
+    JsonValue j;
+    j["source_mode"] = mode;
+    std::ofstream out(p, std::ios::trunc);
+    if (out.is_open()) {
+        out << j.dump(true) << "\n";
+    }
+}
+
+std::string UniverseManager::resolvePresetCsvPath(const Config& cfg, const std::string& preset) {
+    const std::string filename = (preset == "full") ? "full_list.csv" : "default_tickers.csv";
+    std::vector<std::string> candidates;
+    if (!cfg.loadedFrom.empty() && cfg.loadedFrom[0] != '<') {
+        candidates.push_back((std::filesystem::path(cfg.loadedFrom).parent_path().parent_path() / filename).string());
+    }
+    candidates.push_back(filename);
+    candidates.push_back("../" + filename);
+    candidates.push_back("../../" + filename);
+    for (const auto& c : candidates) {
+        if (std::filesystem::exists(c)) return c;
+    }
+    return "";
 }
 
 std::vector<UniverseEntry> UniverseManager::seedBaselineUniverse(bool includeTsx,

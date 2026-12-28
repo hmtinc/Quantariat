@@ -310,6 +310,29 @@ int runDaemon(quantariat::Config& cfg,
     db.exec("UPDATE jobs SET status='killed', exit_code=-1, "
             "summary=CASE WHEN summary='' THEN 'Interrupted by daemon restart' ELSE summary END "
             "WHERE status='running';");
+
+    // Reload universe CSV from disk on startup unless user is in 'custom' mode (DB is source of truth).
+    const std::string universeMode = quantariat::UniverseManager::readSourceMode(cfg);
+    if (universeMode == "limited" || universeMode == "full") {
+        const std::string csvPath = quantariat::UniverseManager::resolvePresetCsvPath(cfg, universeMode);
+        if (!csvPath.empty()) {
+            auto entries = quantariat::UniverseManager::loadFromCsvFile(csvPath, cfg.includeTsx);
+            if (!entries.empty()) {
+                quantariat::UniverseRepo uRepo(db);
+                db.transaction([&]() {
+                    uRepo.deactivateAll();
+                    for (const auto& entry : entries) {
+                        uRepo.upsert(entry);
+                    }
+                });
+                logger.info("universe", "Reloaded " + std::to_string(entries.size()) +
+                                        " tickers from disk (" + universeMode + ": " + csvPath + ")");
+            }
+        }
+    } else {
+        logger.info("universe", "Universe mode is 'custom' — keeping SQLite DB as source of truth");
+    }
+
     quantariat::SecretsStore secrets;
     quantariat::JobRepo jobRepo(db);
     quantariat::ProcessRunner runner(selfBinary);

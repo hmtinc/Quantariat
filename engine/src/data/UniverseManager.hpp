@@ -31,6 +31,10 @@ public:
     static std::vector<UniverseEntry> loadFromCsvFile(const std::string& path,
                                                       bool includeTsx = true);
 
+    static std::string readSourceMode(const Config& cfg);
+    static void saveSourceMode(const Config& cfg, const std::string& mode);
+    static std::string resolvePresetCsvPath(const Config& cfg, const std::string& preset);
+
 private:
     Config cfg_;
 };

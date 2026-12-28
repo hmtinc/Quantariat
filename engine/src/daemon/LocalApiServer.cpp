@@ -70,7 +70,7 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
                                           const std::string& body) {
     if (method == "GET" && path == "/status") {
         auto sum = db_.summary();
-        auto r = RRuntimeCheck::check(cfg_.rscriptPath);
+        static RCheckResult cachedRCheck = RRuntimeCheck::check(cfg_.rscriptPath);
         JsonValue out;
         out["running"] = true;
         out["paused"] = paused_.load();
@@ -82,8 +82,8 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
         out["evaluation_count"] = sum.evaluationCount;
         out["open_positions"] = sum.openPositionCount;
         out["trades_count"] = sum.tradeCount;
-        out["rscript_ok"] = r.ok;
-        out["rscript_version"] = r.version;
+        out["rscript_ok"] = cachedRCheck.ok;
+        out["rscript_version"] = cachedRCheck.version;
         out["max_pct_per_stock"] = cfg_.maxPctPerStock;
         out["min_order_dollars"] = cfg_.minOrderDollars;
         out["max_hold_hours"] = cfg_.maxHoldHours;
@@ -241,6 +241,7 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
                 return {400, "{\"ok\":false,\"error\":\"No valid tickers provided\"}"};
             }
             logger_.info("universe", "Added " + std::to_string(added.size()) + " ticker(s) tier=" + tierStr);
+            UniverseManager::saveSourceMode(cfg_, "custom");
             JsonValue out;
             out["ok"] = true;
             out["added"] = std::move(added);
@@ -257,6 +258,7 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
                        [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
         UniverseRepo repo(db_);
         repo.setActive(ticker, false);
+        UniverseManager::saveSourceMode(cfg_, "custom");
         logger_.info("universe", "Deactivated ticker=" + ticker);
         JsonValue out;
         out["ok"] = true;
@@ -288,21 +290,10 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
             if (preset != "limited" && preset != "full") {
                 return {400, "{\"ok\":false,\"error\":\"preset must be 'limited' or 'full'\"}"};
             }
-            const std::string filename = (preset == "full") ? "full_list.csv" : "default_tickers.csv";
-            std::vector<std::string> candidates;
-            if (!cfg_.loadedFrom.empty() && cfg_.loadedFrom[0] != '<') {
-                candidates.push_back((std::filesystem::path(cfg_.loadedFrom).parent_path().parent_path() / filename).string());
-            }
-            candidates.push_back(filename);
-            candidates.push_back("../" + filename);
-            candidates.push_back("../../" + filename);
-
+            std::string csvPath = UniverseManager::resolvePresetCsvPath(cfg_, preset);
             std::vector<UniverseEntry> entries;
-            for (const auto& p : candidates) {
-                if (std::filesystem::exists(p)) {
-                    entries = UniverseManager::loadFromCsvFile(p, cfg_.includeTsx);
-                    if (!entries.empty()) break;
-                }
+            if (!csvPath.empty()) {
+                entries = UniverseManager::loadFromCsvFile(csvPath, cfg_.includeTsx);
             }
             if (entries.empty()) {
                 entries = UniverseManager::seedBaselineUniverse(cfg_.includeTsx);
@@ -315,6 +306,7 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
                     repo.upsert(entry);
                 }
             });
+            UniverseManager::saveSourceMode(cfg_, preset);
             logger_.info("universe", "Applied preset '" + preset + "' count=" + std::to_string(entries.size()));
             JsonValue out;
             out["ok"] = true;
@@ -348,6 +340,7 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
                     repo.upsert(entry);
                 }
             });
+            UniverseManager::saveSourceMode(cfg_, "custom");
             logger_.info("universe", "Imported " + std::to_string(entries.size()) + " ticker(s) mode=" + mode);
             JsonValue out;
             out["ok"] = true;

@@ -13,6 +13,7 @@ struct QuantariatApp: App {
                 .task {
                     appDelegate.attach(appState: appState)
                     appState.refreshAll()
+                    try? await Task.sleep(for: .milliseconds(600))
                     if !appState.isConnected {
                         appDelegate.promptToStartDaemonIfNeeded()
                     }
