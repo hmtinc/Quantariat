@@ -437,6 +437,34 @@ std::vector<EvaluationRecord> EvalRepo::listLatestCombined(int limit) {
     return out;
 }
 
+std::vector<AlgoScoreSummary> EvalRepo::listLatestAlgoScores(const std::string& ticker) {
+    sqlite3* db = db_.rawHandle();
+    const char* sql =
+        "SELECT algo_id, score, confidence, verdict, note "
+        "FROM evaluations "
+        "WHERE ticker = ? AND algo_id != 'combined' AND id IN ("
+        "    SELECT MAX(id) FROM evaluations WHERE ticker = ? AND algo_id != 'combined' GROUP BY algo_id"
+        ") "
+        "ORDER BY ABS(score) DESC, algo_id ASC;";
+    sqlite3_stmt* stmt = nullptr;
+    checkPrepare(db, sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr));
+    sqlite3_bind_text(stmt, 1, ticker.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, ticker.c_str(), -1, SQLITE_TRANSIENT);
+
+    std::vector<AlgoScoreSummary> out;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        AlgoScoreSummary s;
+        s.algoId = colText(stmt, 0);
+        s.score = sqlite3_column_double(stmt, 1);
+        s.confidence = sqlite3_column_double(stmt, 2);
+        s.verdict = colText(stmt, 3);
+        s.note = colText(stmt, 4);
+        out.push_back(std::move(s));
+    }
+    sqlite3_finalize(stmt);
+    return out;
+}
+
 LedgerState LedgerRepo::getState() {
     sqlite3* db = db_.rawHandle();
     const char* sql =
@@ -577,6 +605,21 @@ std::vector<FillRecord> LedgerRepo::listRecentTrades(int limit) {
     }
     sqlite3_finalize(stmt);
     return out;
+}
+
+int LedgerRepo::countBuysSince(int64_t sinceUnix) {
+    sqlite3* db = db_.rawHandle();
+    const char* sql =
+        "SELECT COUNT(*) FROM trades WHERE side = 'buy' AND executed_at >= ?;";
+    sqlite3_stmt* stmt = nullptr;
+    checkPrepare(db, sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr));
+    sqlite3_bind_int64(stmt, 1, sinceUnix);
+    int count = 0;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        count = sqlite3_column_int(stmt, 0);
+    }
+    sqlite3_finalize(stmt);
+    return count;
 }
 
 void LedgerRepo::resetPaper(double startingCash) {

@@ -22,6 +22,7 @@
 #include <sstream>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -72,6 +73,27 @@ std::string LocalApiServer::defaultSocketPath(const Config& cfg) {
 ApiResponse LocalApiServer::handleRequest(const std::string& method,
                                           const std::string& path,
                                           const std::string& body) {
+    // Handle /news/test without holding the DB mutex since it performs an external curl fetch.
+    if (method == "POST" && path == "/news/test") {
+        try {
+            JsonValue req = JsonValue::parse(body);
+            std::string url = req.at("url").asString();
+            auto res = RssNewsSource::testFeed(url);
+            JsonValue::Array samples;
+            for (const auto& t : res.sampleTitles) samples.emplace_back(t);
+            JsonValue out;
+            out["ok"] = res.ok;
+            out["item_count"] = res.itemCount;
+            out["sample_titles"] = std::move(samples);
+            out["error"] = res.error;
+            return {res.ok ? 200 : 400, out.dump(false)};
+        } catch (const std::exception& ex) {
+            return {400, std::string("{\"ok\":false,\"error\":\"") +
+                             JsonValue::escapeString(ex.what()) + "\"}"};
+        }
+    }
+
+    auto dbLock = db_.lock();
     if (method == "GET" && path == "/status") {
         auto sum = db_.summary();
         static RCheckResult cachedRCheck = RRuntimeCheck::check(cfg_.rscriptPath);
@@ -92,6 +114,10 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
         out["min_order_dollars"] = cfg_.minOrderDollars;
         out["min_hold_hours"] = cfg_.minHoldHours;
         out["max_hold_hours"] = cfg_.maxHoldHours;
+        out["min_gkyz_vol"] = cfg_.minGkyzVol;
+        out["max_open_positions"] = cfg_.maxOpenPositions;
+        out["max_new_buys_per_day"] = cfg_.maxNewBuysPerDay;
+        out["buy_enter_threshold"] = cfg_.buyEnterThreshold;
         out["llm_mode"] = cfg_.llmMode;
         out["primary_provider"] = cfg_.primaryProvider;
         out["reduced_llm_off_hours"] = cfg_.reducedLlmOffHours;
@@ -502,6 +528,10 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
         out["min_order_dollars"] = cfg_.minOrderDollars;
         out["min_hold_hours"] = cfg_.minHoldHours;
         out["max_hold_hours"] = cfg_.maxHoldHours;
+        out["min_gkyz_vol"] = cfg_.minGkyzVol;
+        out["max_open_positions"] = cfg_.maxOpenPositions;
+        out["max_new_buys_per_day"] = cfg_.maxNewBuysPerDay;
+        out["buy_enter_threshold"] = cfg_.buyEnterThreshold;
         out["paper_slippage_bps"] = cfg_.paperSlippageBps;
         out["include_tsx"] = cfg_.includeTsx;
         out["block_closed_market_trades"] = cfg_.blockClosedMarketTrades;
@@ -762,25 +792,6 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
         return {200, JsonValue(std::move(arr)).dump(false)};
     }
 
-    if (method == "POST" && path == "/news/test") {
-        try {
-            JsonValue req = JsonValue::parse(body);
-            std::string url = req.at("url").asString();
-            auto res = RssNewsSource::testFeed(url);
-            JsonValue::Array samples;
-            for (const auto& t : res.sampleTitles) samples.emplace_back(t);
-            JsonValue out;
-            out["ok"] = res.ok;
-            out["item_count"] = res.itemCount;
-            out["sample_titles"] = std::move(samples);
-            out["error"] = res.error;
-            return {res.ok ? 200 : 400, out.dump(false)};
-        } catch (const std::exception& ex) {
-            return {400, std::string("{\"ok\":false,\"error\":\"") +
-                             JsonValue::escapeString(ex.what()) + "\"}"};
-        }
-    }
-
     if (method == "POST" && path == "/config/publish") {
         try {
             JsonValue req = JsonValue::parse(body);
@@ -838,6 +849,18 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
             if (req.contains("include_tsx")) {
                 cfg_.includeTsx = req.at("include_tsx").asBool(cfg_.includeTsx);
             }
+            if (req.contains("min_gkyz_vol")) {
+                cfg_.minGkyzVol = std::clamp(req.at("min_gkyz_vol").asDouble(cfg_.minGkyzVol), 0.0, 0.25);
+            }
+            if (req.contains("max_open_positions")) {
+                cfg_.maxOpenPositions = std::clamp(req.at("max_open_positions").asInt(cfg_.maxOpenPositions), 0, 100);
+            }
+            if (req.contains("max_new_buys_per_day")) {
+                cfg_.maxNewBuysPerDay = std::clamp(req.at("max_new_buys_per_day").asInt(cfg_.maxNewBuysPerDay), 0, 50);
+            }
+            if (req.contains("buy_enter_threshold")) {
+                cfg_.buyEnterThreshold = std::clamp(req.at("buy_enter_threshold").asDouble(cfg_.buyEnterThreshold), 10.0, 90.0);
+            }
             if (req.contains("block_closed_market_trades")) {
                 cfg_.blockClosedMarketTrades =
                     req.at("block_closed_market_trades").asBool(cfg_.blockClosedMarketTrades);
@@ -853,6 +876,10 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
             saved["max_hold_hours"] = cfg_.maxHoldHours;
             saved["paper_slippage_bps"] = cfg_.paperSlippageBps;
             saved["include_tsx"] = cfg_.includeTsx;
+            saved["min_gkyz_vol"] = cfg_.minGkyzVol;
+            saved["max_open_positions"] = cfg_.maxOpenPositions;
+            saved["max_new_buys_per_day"] = cfg_.maxNewBuysPerDay;
+            saved["buy_enter_threshold"] = cfg_.buyEnterThreshold;
             saved["block_closed_market_trades"] = cfg_.blockClosedMarketTrades;
             std::ofstream outFile(overridePath, std::ios::trunc);
             if (outFile.is_open()) {
@@ -1053,7 +1080,7 @@ void LocalApiServer::serveUnixSocket(const std::string& socketPath, std::atomic<
         return;
     }
     ::chmod(socketPath.c_str(), S_IRUSR | S_IWUSR);
-    if (::listen(serverFd, 16) < 0) {
+    if (::listen(serverFd, 64) < 0) {
         logger_.error("api", "Failed to listen on Unix socket");
         ::close(serverFd);
         return;
@@ -1069,6 +1096,16 @@ void LocalApiServer::serveUnixSocket(const std::string& socketPath, std::atomic<
         int clientFd = ::accept(serverFd, nullptr, nullptr);
         if (clientFd < 0) continue;
 
+#if defined(SO_NOSIGPIPE)
+        int noSigPipe = 1;
+        ::setsockopt(clientFd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, sizeof(noSigPipe));
+#endif
+        timeval tv{};
+        tv.tv_sec = 5;
+        tv.tv_usec = 0;
+        ::setsockopt(clientFd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        ::setsockopt(clientFd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
         std::array<char, 8192> buf{};
         ssize_t n = ::read(clientFd, buf.data(), buf.size() - 1);
         if (n > 0) {
@@ -1083,7 +1120,18 @@ void LocalApiServer::serveUnixSocket(const std::string& socketPath, std::atomic<
                 body = raw.substr(headerEnd + 4);
             }
 
-            ApiResponse resp = handleRequest(method, path, body);
+            ApiResponse resp;
+            try {
+                resp = handleRequest(method, path, body);
+            } catch (const std::exception& ex) {
+                logger_.error("api", "Unhandled exception in " + method + " " + path + ": " + ex.what());
+                resp = {500, std::string("{\"ok\":false,\"error\":\"") +
+                                 JsonValue::escapeString(ex.what()) + "\"}"};
+            } catch (...) {
+                logger_.error("api", "Unknown exception in " + method + " " + path);
+                resp = {500, "{\"ok\":false,\"error\":\"Internal daemon error\"}"};
+            }
+
             std::string statusText = resp.statusCode == 200 ? "OK" :
                                      resp.statusCode == 400 ? "Bad Request" :
                                      resp.statusCode == 404 ? "Not Found" : "Error";
@@ -1094,7 +1142,16 @@ void LocalApiServer::serveUnixSocket(const std::string& socketPath, std::atomic<
                  << "Connection: close\r\n\r\n"
                  << resp.jsonBody;
             const std::string reply = http.str();
-            (void)::write(clientFd, reply.data(), reply.size());
+            size_t written = 0;
+            while (written < reply.size()) {
+                ssize_t w = ::write(clientFd, reply.data() + written, reply.size() - written);
+                if (w < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                if (w == 0) break;
+                written += static_cast<size_t>(w);
+            }
         }
         ::close(clientFd);
     }

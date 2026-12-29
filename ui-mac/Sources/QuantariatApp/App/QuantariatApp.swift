@@ -214,6 +214,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func promptToStartDaemonIfNeeded() {
         guard !daemonManager.isManagingProcess else { return }
+        if CommandLine.arguments.contains("--auto-start-daemon") {
+            do {
+                let path = try daemonManager.startDaemon()
+                Task { @MainActor in
+                    appState?.feedbackMessage = "Auto-started daemon (\(URL(fileURLWithPath: path).lastPathComponent))"
+                    appState?.refreshAll()
+                }
+            } catch {
+                Task { @MainActor in
+                    appState?.lastError = error.localizedDescription
+                }
+            }
+            return
+        }
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = "Start Quantariat Daemon?"

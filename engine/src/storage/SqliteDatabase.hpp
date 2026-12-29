@@ -4,6 +4,8 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
 
 struct sqlite3;
@@ -38,12 +40,17 @@ public:
 
     DbSummary summary();
     int64_t countRows(const std::string& tableName);
+    int64_t pruneOldEvaluations(int keepDays = 14);
     const std::string& path() const { return path_; }
     sqlite3* rawHandle() const { return db_; }
+    std::unique_lock<std::recursive_mutex> lock() const {
+        return std::unique_lock<std::recursive_mutex>(*mutex_);
+    }
 
 private:
     std::string path_;
     sqlite3* db_ = nullptr;
+    mutable std::unique_ptr<std::recursive_mutex> mutex_;
 };
 
 }  // namespace quantariat

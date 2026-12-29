@@ -11,6 +11,7 @@ namespace quantariat {
 struct CombinerConfig {
     double consensusMinPct = 0.45;
     double amihudVetoThreshold = 3.0;
+    double minGkyzVol = 0.0;  // 0.0 disables floor; >0 vetoes sleepy low-vol BUY signals
     double buyEnterThreshold = 22.0;
     double buyExitThreshold = 10.0;
     double strongBuyThreshold = 65.0;

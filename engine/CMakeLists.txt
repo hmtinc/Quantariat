@@ -8,6 +8,20 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Export compile commands for tooling (Ninja / Makefiles)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+execute_process(
+    COMMAND git rev-parse --short HEAD
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    OUTPUT_VARIABLE QUANTARIAT_GIT_SHA
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+)
+if(NOT QUANTARIAT_GIT_SHA)
+    set(QUANTARIAT_GIT_SHA "dev")
+endif()
+string(TIMESTAMP QUANTARIAT_BUILD_STAMP "%Y%m%d-%H%M%S")
+string(TIMESTAMP QUANTARIAT_BUILD_TIME "%Y-%m-%d %H:%M:%S UTC" UTC)
+set(QUANTARIAT_BUILD_ID "${QUANTARIAT_GIT_SHA}-${QUANTARIAT_BUILD_STAMP}")
+
 find_package(SQLite3 REQUIRED)
 
 set(QUANTARIAT_CORE_SOURCES
@@ -45,6 +59,10 @@ add_library(quantariat_core STATIC ${QUANTARIAT_CORE_SOURCES})
 
 target_include_directories(quantariat_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_compile_definitions(quantariat_core PUBLIC
+    QUANTARIAT_BUILD_ID="${QUANTARIAT_BUILD_ID}"
+    QUANTARIAT_BUILD_TIME="${QUANTARIAT_BUILD_TIME}"
 )
 
 if(TARGET SQLite3::SQLite3)

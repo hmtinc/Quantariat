@@ -35,6 +35,10 @@ max_hold_hours = 72
 paper_slippage_bps = 15.0
 small_cap_slippage_bps = 30.0
 consensus_min_pct = 0.45
+min_gkyz_vol = 0.014
+max_open_positions = 6
+max_new_buys_per_day = 2
+buy_enter_threshold = 35.0
 block_closed_market_trades = false
 
 [llm]

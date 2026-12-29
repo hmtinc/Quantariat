@@ -80,6 +80,12 @@ CombinedSignal SignalCombiner::combine(const std::string& ticker,
         out.verdict = "HOLD";
         return out;
     }
+    // Low-volatility floor: don't emit BUY/STRONG_BUY on sleepy stocks whose daily range
+    // can barely clear round-trip slippage over a 1-3 day hold.
+    if (cfg_.minGkyzVol > 0.0 && out.gkyzVol > 0.0 && out.gkyzVol < cfg_.minGkyzVol && out.score > 0.0) {
+        out.verdict = "HOLD";
+        return out;
+    }
 
     const bool wasLong = (prevVerdict == "BUY" || prevVerdict == "STRONG_BUY");
     const bool wasShort = (prevVerdict == "SELL" || prevVerdict == "STRONG_SELL");

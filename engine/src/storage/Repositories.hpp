@@ -100,6 +100,14 @@ private:
     SqliteDatabase& db_;
 };
 
+struct AlgoScoreSummary {
+    std::string algoId;
+    double score = 0.0;
+    double confidence = 0.0;
+    std::string verdict;
+    std::string note;
+};
+
 class EvalRepo {
 public:
     explicit EvalRepo(SqliteDatabase& db) : db_(db) {}
@@ -116,6 +124,7 @@ public:
                 double permEntropy,
                 const std::string& note);
     std::vector<EvaluationRecord> listLatestCombined(int limit = 30);
+    std::vector<AlgoScoreSummary> listLatestAlgoScores(const std::string& ticker);
 
 private:
     SqliteDatabase& db_;
@@ -132,6 +141,7 @@ public:
     std::vector<PositionRecord> listOpenPositions();
     void insertTrade(const FillRecord& fill, int64_t positionId, const std::string& reason);
     std::vector<FillRecord> listRecentTrades(int limit = 50);
+    int countBuysSince(int64_t sinceUnix);
     void resetPaper(double startingCash);
 
 private:

@@ -65,12 +65,21 @@ void testSnapshotAllowlistAndDryRunPublish() {
     quantariat::UniverseRepo uRepo(db);
     uRepo.upsert({"NVDA", "NASDAQ", quantariat::TickerTier::Hot, 1e10, true, 100});
     quantariat::EvalRepo eRepo(db);
+    eRepo.insert("NVDA", 200, "month_dip.R", 72.0, 0.85, "long", 0.0, 0.0, 0.0, 0.0, 0.0, "dip");
+    eRepo.insert("NVDA", 200, "ibs_rsi2.R", 54.0, 0.80, "long", 0.0, 0.0, 0.0, 0.0, 0.0, "oversold");
     eRepo.insert("NVDA", 200, "combined", 67.2, 0.9, "STRONG_BUY", 1.0, 0.02, 5.0, 1.0, 0.75, "ok");
 
     auto files = quantariat::SnapshotBuilder::buildAllowlistedJson(db, cfg);
     CHECK(files.count("status.json") == 1);
+    auto statusJson = quantariat::JsonValue::parse(files.at("status.json"));
+    CHECK(!statusJson.at("build_id").asString().empty());
+    CHECK(!statusJson.at("build_time").asString().empty());
     CHECK(files.count("portfolio.json") == 1);
     CHECK(files.count("evaluated.json") == 1);
+    auto evalJson = quantariat::JsonValue::parse(files.at("evaluated.json"));
+    CHECK(evalJson.asArray().size() == 1);
+    CHECK(evalJson.asArray()[0].at("algo_scores").asArray().size() == 2);
+    CHECK(evalJson.asArray()[0].at("algo_scores").asArray()[0].at("algo").asString() == "month_dip.R");
     CHECK(files.count("trades.json") == 1);
     CHECK(files.count("llm_log.json") == 1);
     CHECK(files.count("news_highlights.json") == 1);

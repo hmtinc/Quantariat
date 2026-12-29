@@ -42,6 +42,10 @@ struct Config {
     double paperSlippageBps = 15.0;
     double smallCapSlippageBps = 30.0;
     double consensusMinPct = 0.45;
+    double minGkyzVol = 0.014;
+    int maxOpenPositions = 6;
+    int maxNewBuysPerDay = 2;
+    double buyEnterThreshold = 35.0;
     bool blockClosedMarketTrades = false;
 
     // [llm]

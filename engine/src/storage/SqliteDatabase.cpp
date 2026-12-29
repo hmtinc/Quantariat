@@ -2,6 +2,7 @@
 
 #include <sqlite3.h>
 
+#include <ctime>
 #include <filesystem>
 #include <stdexcept>
 
@@ -64,6 +65,9 @@ CREATE TABLE IF NOT EXISTS evaluations (
 
 CREATE INDEX IF NOT EXISTS idx_evaluations_ticker_time
     ON evaluations (ticker, eval_time DESC);
+
+CREATE INDEX IF NOT EXISTS idx_evaluations_algo_ticker_id
+    ON evaluations (algo_id, ticker, id DESC);
 
 CREATE TABLE IF NOT EXISTS options_snapshots (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -149,7 +153,8 @@ CREATE TABLE IF NOT EXISTS jobs (
 
 }  // namespace
 
-SqliteDatabase::SqliteDatabase(const std::string& dbPath) : path_(dbPath) {
+SqliteDatabase::SqliteDatabase(const std::string& dbPath)
+    : path_(dbPath), mutex_(std::make_unique<std::recursive_mutex>()) {
     std::filesystem::path p(dbPath);
     if (p.has_parent_path()) {
         std::error_code ec;
@@ -170,7 +175,7 @@ SqliteDatabase::SqliteDatabase(const std::string& dbPath) : path_(dbPath) {
         throw std::runtime_error("Failed to open SQLite DB " + dbPath + ": " + msg);
     }
 
-    sqlite3_busy_timeout(db_, 5000);
+    sqlite3_busy_timeout(db_, 15000);
 }
 
 SqliteDatabase::~SqliteDatabase() {
@@ -181,7 +186,7 @@ SqliteDatabase::~SqliteDatabase() {
 }
 
 SqliteDatabase::SqliteDatabase(SqliteDatabase&& other) noexcept
-    : path_(std::move(other.path_)), db_(other.db_) {
+    : path_(std::move(other.path_)), db_(other.db_), mutex_(std::move(other.mutex_)) {
     other.db_ = nullptr;
 }
 
@@ -190,6 +195,7 @@ SqliteDatabase& SqliteDatabase::operator=(SqliteDatabase&& other) noexcept {
         if (db_) sqlite3_close(db_);
         path_ = std::move(other.path_);
         db_ = other.db_;
+        mutex_ = std::move(other.mutex_);
         other.db_ = nullptr;
     }
     return *this;
@@ -255,6 +261,18 @@ int64_t SqliteDatabase::countRows(const std::string& tableName) {
     }
     sqlite3_finalize(stmt);
     return count;
+}
+
+int64_t SqliteDatabase::pruneOldEvaluations(int keepDays) {
+    if (keepDays <= 0) return 0;
+    const int64_t cutoff = static_cast<int64_t>(std::time(nullptr)) -
+                           static_cast<int64_t>(keepDays) * 86400LL;
+    const std::string sql =
+        "DELETE FROM evaluations "
+        "WHERE eval_time < " + std::to_string(cutoff) + " "
+        "AND id NOT IN (SELECT MAX(id) FROM evaluations GROUP BY ticker, algo_id);";
+    exec(sql);
+    return static_cast<int64_t>(sqlite3_changes(db_));
 }
 
 DbSummary SqliteDatabase::summary() {

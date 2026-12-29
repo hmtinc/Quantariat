@@ -64,7 +64,8 @@ LlmGateResult LlmGate::evaluateShortlist(
     int64_t nowUnix,
     const std::map<std::string, std::string>* exchangeByTicker,
     const NewsPromptLimits& newsLimits,
-    const std::map<std::string, OptionsSnapshot>* optionsByTicker) {
+    const std::map<std::string, OptionsSnapshot>* optionsByTicker,
+    const std::map<std::string, std::vector<AlgoScoreSummary>>* algoScoresByTicker) {
     LlmGateResult result;
     if (shortlist.empty() || clients_.empty()) {
         return result;
@@ -74,7 +75,7 @@ LlmGateResult LlmGate::evaluateShortlist(
     const std::string userPrompt =
         PromptBuilder::buildShortlistPrompt(
             shortlist, newsByTicker, ledger, openPositions,
-            effectiveNow, exchangeByTicker, newsLimits, optionsByTicker);
+            effectiveNow, exchangeByTicker, newsLimits, optionsByTicker, algoScoresByTicker);
     const std::string sysPrompt = PromptBuilder::systemPrompt();
 
     std::vector<std::vector<LlmDecision>> parsedPerClient;

@@ -92,6 +92,9 @@ ExecutionSummary PaperTradeExecutor::execute(
         gkyzByTicker[e.ticker] = e.gkyzVol;
     }
 
+    int buysLast24h = ledgerRepo.countBuysSince(nowUnix - 86400LL);
+    const auto& gCfg = guardrails.config();
+
     // 2. Execute approved LLM Gate proposals.
     for (const auto& prop : proposals) {
         if (prop.side == "sell") {
@@ -141,6 +144,29 @@ ExecutionSummary PaperTradeExecutor::execute(
             summary.lines.push_back("SKIP BUY " + prop.ticker + ": position already open");
             continue;
         }
+        if (gCfg.maxOpenPositions > 0 && static_cast<int>(heldTickers.size()) >= gCfg.maxOpenPositions) {
+            ++summary.skipped;
+            summary.lines.push_back("SKIP BUY " + prop.ticker + ": max_open_positions (" +
+                                    std::to_string(gCfg.maxOpenPositions) + ") reached");
+            continue;
+        }
+        if (gCfg.maxNewBuysPerDay > 0 && buysLast24h >= gCfg.maxNewBuysPerDay) {
+            ++summary.skipped;
+            summary.lines.push_back("SKIP BUY " + prop.ticker + ": max_new_buys_per_day (" +
+                                    std::to_string(gCfg.maxNewBuysPerDay) + ") reached");
+            continue;
+        }
+
+        double gkyzVol = gkyzByTicker.count(prop.ticker) ? gkyzByTicker[prop.ticker] : 0.0;
+        if (gCfg.minGkyzVol > 0.0 && gkyzVol > 0.0 && gkyzVol < gCfg.minGkyzVol) {
+            ++summary.skipped;
+            std::ostringstream oss;
+            oss << std::fixed << std::setprecision(2)
+                << "SKIP BUY " << prop.ticker << ": gkyz_vol (" << (gkyzVol * 100.0)
+                << "%) below min_gkyz_vol (" << (gCfg.minGkyzVol * 100.0) << "%)";
+            summary.lines.push_back(oss.str());
+            continue;
+        }
 
         auto ms = MarketHours::status(prop.ticker, lookupExchange(prop.ticker, exchangeByTicker), nowUnix);
         if (blockClosedMarket && !ms.isOpen) {
@@ -150,7 +176,6 @@ ExecutionSummary PaperTradeExecutor::execute(
             continue;
         }
 
-        double gkyzVol = gkyzByTicker.count(prop.ticker) ? gkyzByTicker[prop.ticker] : 0.0;
         double dollars = guardrails.computePositionSize(state.cashAvailable, state.equityTotal, gkyzVol);
         if (prop.targetDollars > 0.0 && dollars > prop.targetDollars) {
             dollars = prop.targetDollars;
@@ -164,6 +189,7 @@ ExecutionSummary PaperTradeExecutor::execute(
         try {
             auto fill = broker.buy(prop.ticker, dollars);
             ++summary.buys;
+            ++buysLast24h;
             heldTickers.insert(prop.ticker);
             state = ledgerRepo.getState();
             std::ostringstream oss;

@@ -7,9 +7,50 @@
 
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <vector>
 
+#ifndef QUANTARIAT_BUILD_ID
+#define QUANTARIAT_BUILD_ID "dev"
+#endif
+#ifndef QUANTARIAT_BUILD_TIME
+#define QUANTARIAT_BUILD_TIME __DATE__ " " __TIME__
+#endif
+
 namespace quantariat {
+namespace {
+
+std::pair<std::string, std::string> resolveBuildInfo(const Config& cfg) {
+    std::string buildId = QUANTARIAT_BUILD_ID;
+    std::string buildTime = QUANTARIAT_BUILD_TIME;
+    if (!cfg.loadedFrom.empty() && cfg.loadedFrom[0] != '<') {
+        auto infoPath = std::filesystem::path(cfg.loadedFrom).parent_path().parent_path() / "build_info.json";
+        if (std::filesystem::exists(infoPath)) {
+            std::ifstream in(infoPath);
+            if (in.is_open()) {
+                std::ostringstream oss;
+                oss << in.rdbuf();
+                try {
+                    auto j = JsonValue::parse(oss.str());
+                    if (j.isObject()) {
+                        if (j.contains("build_id") && !j.at("build_id").asString().empty()) {
+                            buildId = j.at("build_id").asString();
+                        }
+                        if (j.contains("build_time") && !j.at("build_time").asString().empty()) {
+                            buildTime = j.at("build_time").asString();
+                        }
+                    }
+                } catch (...) {
+                }
+            }
+        }
+    }
+    return {buildId, buildTime};
+}
+
+}  // namespace
 
 bool SnapshotBuilder::containsForbiddenSecretKey(const std::string& jsonText) {
     std::string upper = jsonText;
@@ -52,9 +93,12 @@ std::map<std::string, std::string> SnapshotBuilder::buildAllowlistedJson(SqliteD
 
     // 1. status.json
     {
+        auto [buildId, buildTime] = resolveBuildInfo(cfg);
         JsonValue j;
         j["updated_at"] = formatUtcIso8601(now);
         j["updated_unix"] = now;
+        j["build_id"] = buildId;
+        j["build_time"] = buildTime;
         j["broker_mode"] = sum.ledger.activeMode;
         j["universe_count"] = sum.universeCount;
         j["evaluation_count"] = sum.evaluationCount;
@@ -149,6 +193,17 @@ std::map<std::string, std::string> SnapshotBuilder::buildAllowlistedJson(SqliteD
             obj["amihud_shock"] = e.amihudShock;
             obj["perm_entropy"] = e.permEntropy;
             obj["note"] = e.note;
+            JsonValue::Array algoArr;
+            for (const auto& a : eRepo.listLatestAlgoScores(e.ticker)) {
+                JsonValue aObj;
+                aObj["algo"] = a.algoId;
+                aObj["score"] = a.score;
+                aObj["confidence"] = a.confidence;
+                aObj["verdict"] = a.verdict;
+                aObj["note"] = a.note;
+                algoArr.push_back(std::move(aObj));
+            }
+            obj["algo_scores"] = std::move(algoArr);
             arr.push_back(std::move(obj));
         }
         files["evaluated.json"] = JsonValue(std::move(arr)).dump(true);

@@ -101,6 +101,10 @@ void applyKeyValue(Config& cfg,
         else if (key == "paper_slippage_bps") cfg.paperSlippageBps = std::stod(val);
         else if (key == "small_cap_slippage_bps") cfg.smallCapSlippageBps = std::stod(val);
         else if (key == "consensus_min_pct") cfg.consensusMinPct = std::stod(val);
+        else if (key == "min_gkyz_vol") cfg.minGkyzVol = std::stod(val);
+        else if (key == "max_open_positions") cfg.maxOpenPositions = std::stoi(val);
+        else if (key == "max_new_buys_per_day") cfg.maxNewBuysPerDay = std::stoi(val);
+        else if (key == "buy_enter_threshold") cfg.buyEnterThreshold = std::stod(val);
         else if (key == "block_closed_market_trades") cfg.blockClosedMarketTrades = parseBool(val);
     } else if (section == "llm") {
         if (key == "mode") cfg.llmMode = unquote(val);
@@ -266,6 +270,10 @@ Config Config::loadFromFile(const std::string& path) {
         if (j.contains("max_hold_hours")) cfg.maxHoldHours = j.at("max_hold_hours").asInt(cfg.maxHoldHours);
         if (j.contains("paper_slippage_bps")) cfg.paperSlippageBps = j.at("paper_slippage_bps").asDouble(cfg.paperSlippageBps);
         if (j.contains("include_tsx")) cfg.includeTsx = j.at("include_tsx").asBool(cfg.includeTsx);
+        if (j.contains("min_gkyz_vol")) cfg.minGkyzVol = j.at("min_gkyz_vol").asDouble(cfg.minGkyzVol);
+        if (j.contains("max_open_positions")) cfg.maxOpenPositions = j.at("max_open_positions").asInt(cfg.maxOpenPositions);
+        if (j.contains("max_new_buys_per_day")) cfg.maxNewBuysPerDay = j.at("max_new_buys_per_day").asInt(cfg.maxNewBuysPerDay);
+        if (j.contains("buy_enter_threshold")) cfg.buyEnterThreshold = j.at("buy_enter_threshold").asDouble(cfg.buyEnterThreshold);
         if (j.contains("block_closed_market_trades")) {
             cfg.blockClosedMarketTrades = j.at("block_closed_market_trades").asBool(cfg.blockClosedMarketTrades);
         }

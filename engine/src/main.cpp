@@ -273,6 +273,9 @@ int runScan(const quantariat::Config& cfg,
 
     quantariat::CombinerConfig combCfg;
     combCfg.consensusMinPct = cfg.consensusMinPct;
+    combCfg.minGkyzVol = cfg.minGkyzVol;
+    combCfg.buyEnterThreshold = cfg.buyEnterThreshold;
+    combCfg.sellEnterThreshold = -cfg.buyEnterThreshold;
     quantariat::SignalCombiner combiner(combCfg);
 
     std::cout << "Scan tier " << tierNum << " shortlist (" << byTicker.size() << " tickers):\n";
@@ -319,6 +322,9 @@ int runDaemon(quantariat::Config& cfg,
 
     quantariat::SqliteDatabase db(cfg.databasePath());
     db.initSchema(cfg.startingCash, cfg.activeBrokerMode);
+    if (int64_t pruned = db.pruneOldEvaluations(14); pruned > 0) {
+        logger.info("db", "Pruned " + std::to_string(pruned) + " evaluation row(s) older than 14 days");
+    }
     // Clean up any orphaned 'running' job rows left over from a previous daemon instance.
     db.exec("UPDATE jobs SET status='killed', exit_code=-1, "
             "summary=CASE WHEN summary='' THEN 'Interrupted by daemon restart' ELSE summary END "
@@ -362,12 +368,16 @@ int runDaemon(quantariat::Config& cfg,
     gStopDaemon.store(false);
     std::signal(SIGINT, handleSignal);
     std::signal(SIGTERM, handleSignal);
+#if defined(SIGPIPE)
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
 
     std::map<int, int64_t> pidToJobRowId;
     std::map<int, std::string> pidToTickersSummary;
     std::map<int, std::string> pidToLogPath;
 
     auto describeJobTickers = [&](const std::string& jobId) -> std::string {
+        auto dbLock = db.lock();
         quantariat::UniverseRepo uRepo(db);
         int tierNum = (jobId == "scan-tier1") ? 1 : (jobId == "scan-tier2") ? 2 : 0;
         if (tierNum == 0) return jobId;
@@ -406,8 +416,12 @@ int runDaemon(quantariat::Config& cfg,
                      (spec.id + "_" + std::to_string(startTs) + ".log")).string();
                 int pid = runner.spawnSelf(spec.id, spec.subcommand, args, jobLogPath);
                 if (pid > 0) {
-                    int64_t rowId = jobRepo.startJob(spec.id, pid, startTs,
-                                                     "Analyzing " + tickersSummary);
+                    int64_t rowId = 0;
+                    {
+                        auto dbLock = db.lock();
+                        rowId = jobRepo.startJob(spec.id, pid, startTs,
+                                                 "Analyzing " + tickersSummary);
+                    }
                     pidToJobRowId[pid] = rowId;
                     pidToTickersSummary[pid] = tickersSummary;
                     pidToLogPath[pid] = jobLogPath;
@@ -429,6 +443,7 @@ int runDaemon(quantariat::Config& cfg,
         }
         // If PID is already gone / stale from a previous run, clean up its DB row instead of 400.
         if (pid > 0 && ::kill(static_cast<pid_t>(pid), 0) != 0) {
+            auto dbLock = db.lock();
             db.exec("UPDATE jobs SET status='killed', exit_code=-1, finished_at=" +
                     std::to_string(quantariat::nowUnixSeconds()) +
                     ", summary='Cleared stale/finished job' WHERE pid=" +
@@ -484,6 +499,7 @@ int runDaemon(quantariat::Config& cfg,
             std::string tSum = pidToTickersSummary.count(f.pid) ? pidToTickersSummary[f.pid] : "";
             std::string doneMsg = (f.killed ? "Killed — " : (f.exitCode == 0 ? "Completed — " : "Failed (exit " + std::to_string(f.exitCode) + ") — ")) + tSum;
             if (pidToJobRowId.count(f.pid)) {
+                auto dbLock = db.lock();
                 jobRepo.finishJob(pidToJobRowId[f.pid], quantariat::nowUnixSeconds(),
                                   f.exitCode, statusStr, doneMsg);
                 pidToJobRowId.erase(f.pid);
@@ -783,11 +799,13 @@ int runLlmGate(const quantariat::Config& cfg, quantariat::Logger& logger) {
 
     quantariat::OptionsRepo oRepo(db);
     std::map<std::string, quantariat::OptionsSnapshot> optionsByTicker;
+    std::map<std::string, std::vector<quantariat::AlgoScoreSummary>> algoScoresByTicker;
     for (const auto& e : shortlist) {
         auto opt = oRepo.latestForTicker(e.ticker);
         if (opt.has_value() && (gateNow - opt->snapshotTime) <= 86400) {
             optionsByTicker[e.ticker] = *opt;
         }
+        algoScoresByTicker[e.ticker] = eRepo.listLatestAlgoScores(e.ticker);
     }
 
     quantariat::NewsPromptLimits newsLimits;
@@ -799,7 +817,7 @@ int runLlmGate(const quantariat::Config& cfg, quantariat::Logger& logger) {
     quantariat::LlmGate gate(effectiveMode, effectiveClients, &aRepo);
     auto res = gate.evaluateShortlist(
         shortlist, newsByTicker, lRepo.getState(), lRepo.listOpenPositions(),
-        gateNow, &exchangeByTicker, newsLimits, &optionsByTicker);
+        gateNow, &exchangeByTicker, newsLimits, &optionsByTicker, &algoScoresByTicker);
     logger.info("llm-gate", "Completed run id=" + std::to_string(res.auditRunId) +
                             " proposals=" + std::to_string(res.proposals.size()));
 
@@ -849,6 +867,9 @@ int runLlmGate(const quantariat::Config& cfg, quantariat::Logger& logger) {
         gCfg.minOrderDollars = cfg.minOrderDollars;
         gCfg.minHoldHours = cfg.minHoldHours;
         gCfg.maxHoldHours = cfg.maxHoldHours;
+        gCfg.maxOpenPositions = cfg.maxOpenPositions;
+        gCfg.maxNewBuysPerDay = cfg.maxNewBuysPerDay;
+        gCfg.minGkyzVol = cfg.minGkyzVol;
         quantariat::RiskGuardrails guardrails(gCfg);
 
         auto execSummary = quantariat::PaperTradeExecutor::execute(

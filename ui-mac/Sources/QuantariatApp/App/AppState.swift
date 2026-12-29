@@ -87,38 +87,39 @@ public final class AppState {
         let c = client
         Task.detached(priority: .userInitiated) { [weak self] in
             do {
+                // /status is the authoritative connectivity heartbeat.
                 let st = try c.fetchStatus()
-                let jb = try c.fetchJobs()
-                let al = try c.fetchAlgos()
-                let sl = try c.fetchShortlist()
-                let lg = try c.fetchLedger()
-                let un = try c.fetchUniverse()
-                let lc = try c.fetchConfig()
-                let rc = try c.fetchRiskConfig()
-                let pc = try c.fetchPublishConfig()
-                let nc = try c.fetchNewsConfig()
-                let nh = try c.fetchNews()
+                let jb = try? c.fetchJobs()
+                let al = try? c.fetchAlgos()
+                let sl = try? c.fetchShortlist()
+                let lg = try? c.fetchLedger()
+                let un = try? c.fetchUniverse()
+                let cfgBundle = try? c.fetchConfigBundle()
+                let nc = try? c.fetchNewsConfig()
+                let nh = try? c.fetchNews()
                 let oc = try? c.fetchOptionsConfig()
-                let os = (try? c.fetchOptions()) ?? []
-                let ss = try c.fetchSecretsStatus()
-                let lo = try c.fetchLogs()
+                let os = try? c.fetchOptions()
+                let ss = try? c.fetchSecretsStatus()
+                let lo = try? c.fetchLogs()
                 await MainActor.run {
                     guard let self else { return }
                     self.status = st
-                    self.jobs = jb
-                    self.algos = al
-                    self.shortlist = sl
-                    self.ledger = lg
-                    self.universe = un
-                    self.llmConfig = lc
-                    self.riskConfig = rc
-                    self.publishConfig = pc
-                    self.newsConfig = nc
-                    self.newsHeadlines = nh
+                    if let jb { self.jobs = jb }
+                    if let al { self.algos = al }
+                    if let sl { self.shortlist = sl }
+                    if let lg { self.ledger = lg }
+                    if let un { self.universe = un }
+                    if let (lc, rc, pc) = cfgBundle {
+                        self.llmConfig = lc
+                        self.riskConfig = rc
+                        self.publishConfig = pc
+                    }
+                    if let nc { self.newsConfig = nc }
+                    if let nh { self.newsHeadlines = nh }
                     if let oc { self.optionsConfig = oc }
-                    self.optionsSnapshots = os
-                    self.secretsStatus = ss
-                    self.logs = lo
+                    if let os { self.optionsSnapshots = os }
+                    if let ss { self.secretsStatus = ss }
+                    if let lo { self.logs = lo }
                     self.isConnected = true
                     self.lastError = nil
                     self.isRefreshing = false

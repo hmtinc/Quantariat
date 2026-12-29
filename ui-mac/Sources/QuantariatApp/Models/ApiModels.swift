@@ -270,6 +270,10 @@ public struct RiskConfigSnapshot: Codable, Equatable, Sendable {
     public var maxHoldHours: Int
     public var paperSlippageBps: Double
     public var includeTsx: Bool
+    public var minGkyzVol: Double?
+    public var maxOpenPositions: Int?
+    public var maxNewBuysPerDay: Int?
+    public var buyEnterThreshold: Double?
     public var blockClosedMarketTrades: Bool?
     public var universeSource: String?
 
@@ -280,6 +284,10 @@ public struct RiskConfigSnapshot: Codable, Equatable, Sendable {
         case maxHoldHours = "max_hold_hours"
         case paperSlippageBps = "paper_slippage_bps"
         case includeTsx = "include_tsx"
+        case minGkyzVol = "min_gkyz_vol"
+        case maxOpenPositions = "max_open_positions"
+        case maxNewBuysPerDay = "max_new_buys_per_day"
+        case buyEnterThreshold = "buy_enter_threshold"
         case blockClosedMarketTrades = "block_closed_market_trades"
         case universeSource = "universe_source"
     }

@@ -47,6 +47,19 @@ if [ -f "$CODE_ROOT/full_list.csv" ]; then
     cp "$CODE_ROOT/full_list.csv" "$RUNTIME_DIR/full_list.csv"
 fi
 
+# Generate unique Build ID & Eastern build timestamp on every app build
+GIT_SHA="$(git -C "$CODE_ROOT" rev-parse --short HEAD 2>/dev/null || echo dev)"
+BUILD_STAMP="$(date +%Y%m%d-%H%M%S)"
+BUILD_ID="${GIT_SHA}-${BUILD_STAMP}"
+BUILD_TIME="$(TZ=America/New_York date '+%b %d, %Y, %I:%M:%S %p %Z')"
+cat > "$RUNTIME_DIR/build_info.json" << EOF
+{
+  "build_id": "${BUILD_ID}",
+  "build_time": "${BUILD_TIME}"
+}
+EOF
+echo "Build ID: ${BUILD_ID} (${BUILD_TIME})"
+
 # Copy SwiftPM resource bundle & raw PNG for UI icon
 if [ -d "$SCRIPT_DIR/.build/release/QuantariatApp_QuantariatApp.bundle" ]; then
     cp -R "$SCRIPT_DIR/.build/release/QuantariatApp_QuantariatApp.bundle" "$RES_DIR/"
@@ -100,3 +113,11 @@ codesign --force --deep --sign - "$APP_DIR"
 touch "$APP_DIR"
 
 echo "Created: $APP_DIR"
+
+if [[ "${1:-}" == "--relaunch" ]]; then
+    echo "Relaunching Quantariat.app (testing auto-start daemon)..."
+    pkill -x QuantariatApp 2>/dev/null || true
+    pkill -f "quantariat daemon" 2>/dev/null || true
+    sleep 1
+    open "$APP_DIR" --args --auto-start-daemon
+fi

@@ -1,6 +1,8 @@
 #include "algos/AlgoRegistry.hpp"
 #include "algos/AlgoRunner.hpp"
 #include "broker/PaperBroker.hpp"
+#include "broker/PaperTradeExecutor.hpp"
+#include "signal/SignalCombiner.hpp"
 #include "core/Config.hpp"
 #include "core/Json.hpp"
 #include "core/Logger.hpp"
@@ -245,12 +247,81 @@ void testMinHoldPeriod() {
     CHECK(disabledGuard.meetsMinHold(p, 10000));       // 0h disables min hold
 }
 
+void testVolatilityFloorAndPositionCaps() {
+    // 1. SignalCombiner min_gkyz_vol vetoes sleepy low-vol BUY -> HOLD
+    quantariat::CombinerConfig ccfg;
+    ccfg.minGkyzVol = 0.014;
+    ccfg.buyEnterThreshold = 35.0;
+    quantariat::SignalCombiner comb(ccfg);
+
+    quantariat::AlgoResult sleepy;
+    sleepy.ticker = "PFE";
+    sleepy.algoId = "month_dip.R";
+    sleepy.score = 65.0;
+    sleepy.confidence = 0.9;
+    sleepy.diagnostics["gkyz_vol"] = 0.008;
+    auto resSleepy = comb.combine("PFE", {sleepy}, {{"month_dip.R", 1.0}});
+    CHECK(resSleepy.verdict == "HOLD");
+
+    quantariat::AlgoResult mover = sleepy;
+    mover.ticker = "NVDA";
+    mover.diagnostics["gkyz_vol"] = 0.025;
+    auto resMover = comb.combine("NVDA", {mover}, {{"month_dip.R", 1.0}});
+    CHECK(resMover.verdict == "BUY" || resMover.verdict == "STRONG_BUY");
+
+    // 2. PaperTradeExecutor enforces min_gkyz_vol, max_open_positions, max_new_buys_per_day
+    auto dir = std::filesystem::temp_directory_path() / "quantariat_test_p3_caps";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    quantariat::SqliteDatabase db((dir / "q.db").string());
+    db.initSchema(5000.0, "paper");
+    quantariat::UniverseRepo uRepo(db);
+    uRepo.upsert({"PFE", "NYSE", quantariat::TickerTier::Hot, 1e8, true, 0});
+    uRepo.upsert({"NVDA", "NASDAQ", quantariat::TickerTier::Hot, 1e9, true, 0});
+    uRepo.upsert({"AMD", "NASDAQ", quantariat::TickerTier::Hot, 1e9, true, 0});
+
+    quantariat::LedgerRepo lRepo(db);
+    quantariat::PaperBroker broker(lRepo, 15.0, [](const std::string& t) {
+        return quantariat::Quote{t, 100.0, 100.0, 100.0, 2000000};
+    });
+    quantariat::GuardrailConfig gcfg;
+    gcfg.maxOpenPositions = 1;
+    gcfg.maxNewBuysPerDay = 1;
+    gcfg.minGkyzVol = 0.014;
+    quantariat::RiskGuardrails guard(gcfg);
+
+    quantariat::EvaluationRecord ePfe; ePfe.ticker = "PFE"; ePfe.gkyzVol = 0.008;
+    quantariat::EvaluationRecord eNvda; eNvda.ticker = "NVDA"; eNvda.gkyzVol = 0.025;
+    quantariat::EvaluationRecord eAmd; eAmd.ticker = "AMD"; eAmd.gkyzVol = 0.030;
+
+    std::vector<quantariat::OrderProposal> props = {
+        {"PFE", "buy", 400.0, "sleepy", {}},
+        {"NVDA", "buy", 400.0, "mover1", {}},
+        {"AMD", "buy", 400.0, "mover2", {}}
+    };
+    auto summary = quantariat::PaperTradeExecutor::execute(
+        props, {ePfe, eNvda, eAmd}, lRepo, broker, guard, 2000000);
+    CHECK(summary.buys == 1);      // PFE skipped (low vol), NVDA bought, AMD skipped (max_open_positions=1)
+    CHECK(summary.skipped == 2);
+
+    // 3. pruneOldEvaluations removes old rows while retaining latest per (ticker, algo_id)
+    quantariat::EvalRepo eRepo(db);
+    eRepo.insert("NVDA", 1000, "combined", 40.0, 0.8, "BUY", 1.0, 0.02, 5.0, 1.0, 0.8, "old");
+    eRepo.insert("NVDA", 2000, "combined", 50.0, 0.8, "BUY", 1.0, 0.02, 5.0, 1.0, 0.8, "latest");
+    int64_t pruned = db.pruneOldEvaluations(14);
+    CHECK(pruned == 1);
+    CHECK(db.countRows("evaluations") == 1);
+
+    std::filesystem::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
     runTest("PaperBrokerBuyAndSell", testPaperBrokerBuyAndSell);
     runTest("RiskGuardrailsSizingAndMaxHold", testRiskGuardrailsSizingAndMaxHold);
     runTest("MinHoldPeriod", testMinHoldPeriod);
+    runTest("VolatilityFloorAndPositionCaps", testVolatilityFloorAndPositionCaps);
     runTest("SchedulerAndLocalApiServer", testSchedulerAndLocalApiServer);
     runTest("AllFirstWaveRScripts", testAllFirstWaveRScripts);
 

@@ -12,6 +12,10 @@ struct BrokerRiskView: View {
     @State private var minHoldText: String = "4"
     @State private var maxHoldText: String = "72"
     @State private var slippageText: String = "15"
+    @State private var minVolPctText: String = "1.4"
+    @State private var maxPositionsText: String = "6"
+    @State private var maxBuysDayText: String = "2"
+    @State private var buyThresholdText: String = "35"
     @State private var includeTsx: Bool = true
     @State private var blockClosedMarketTrades: Bool = false
     @State private var loadedRisk: Bool = false
@@ -123,6 +127,18 @@ struct BrokerRiskView: View {
                         GridRow {
                             Text("Paper Slippage (bps)").foregroundStyle(.secondary)
                             TextField("15", text: $slippageText).textFieldStyle(.roundedBorder).frame(width: 100)
+                            Text("Min Daily Vol (%)").foregroundStyle(.secondary)
+                            TextField("1.4", text: $minVolPctText).textFieldStyle(.roundedBorder).frame(width: 100)
+                        }
+                        GridRow {
+                            Text("Max Open Positions").foregroundStyle(.secondary)
+                            TextField("6", text: $maxPositionsText).textFieldStyle(.roundedBorder).frame(width: 100)
+                            Text("Max New Buys / Day").foregroundStyle(.secondary)
+                            TextField("2", text: $maxBuysDayText).textFieldStyle(.roundedBorder).frame(width: 100)
+                        }
+                        GridRow {
+                            Text("Min Buy Score").foregroundStyle(.secondary)
+                            TextField("35", text: $buyThresholdText).textFieldStyle(.roundedBorder).frame(width: 100)
                         }
                     }
 
@@ -143,6 +159,10 @@ struct BrokerRiskView: View {
                                 maxHoldHours: max(1, Int(maxHoldText) ?? 72),
                                 paperSlippageBps: max(0.0, Double(slippageText) ?? 15.0),
                                 includeTsx: includeTsx,
+                                minGkyzVol: max(0.0, (Double(minVolPctText) ?? 1.4) / 100.0),
+                                maxOpenPositions: max(0, Int(maxPositionsText) ?? 6),
+                                maxNewBuysPerDay: max(0, Int(maxBuysDayText) ?? 2),
+                                buyEnterThreshold: max(10.0, min(90.0, Double(buyThresholdText) ?? 35.0)),
                                 blockClosedMarketTrades: blockClosedMarketTrades
                             )
                             appState.saveRiskConfig(req)
@@ -217,6 +237,10 @@ struct BrokerRiskView: View {
         minHoldText = "\(r.minHoldHours ?? 4)"
         maxHoldText = "\(r.maxHoldHours)"
         slippageText = String(format: "%.0f", r.paperSlippageBps)
+        minVolPctText = String(format: "%.1f", (r.minGkyzVol ?? 0.014) * 100.0)
+        maxPositionsText = "\(r.maxOpenPositions ?? 6)"
+        maxBuysDayText = "\(r.maxNewBuysPerDay ?? 2)"
+        buyThresholdText = String(format: "%.0f", r.buyEnterThreshold ?? 35.0)
         includeTsx = r.includeTsx
         blockClosedMarketTrades = r.blockClosedMarketTrades ?? false
     }

@@ -14,6 +14,9 @@ struct GuardrailConfig {
     double minOrderDollars = 250.0;
     int minHoldHours = 4;
     int maxHoldHours = 72;
+    int maxOpenPositions = 0;   // 0 = unlimited (set from cfg.maxOpenPositions)
+    int maxNewBuysPerDay = 0;   // 0 = unlimited (set from cfg.maxNewBuysPerDay)
+    double minGkyzVol = 0.0;    // 0.0 = disabled (set from cfg.minGkyzVol)
     double targetGkyzVol = 0.02;  // 2% daily vol baseline for scaling
 };
 
@@ -46,6 +49,8 @@ public:
 
     // Returns true if the position has met the minimum hold period for discretionary LLM sells.
     bool meetsMinHold(const PositionRecord& pos, int64_t nowUnix) const;
+
+    const GuardrailConfig& config() const { return cfg_; }
 
 private:
     GuardrailConfig cfg_;
