@@ -38,10 +38,11 @@ public:
                                double equityTotal,
                                double gkyzVol) const;
 
-    // Orders approved buy signals highest-score-first within available cash.
+    // Orders approved buy signals highest-score-first within available cash and caps.
     std::vector<SizedOrder> planEntries(const std::vector<CombinedSignal>& signals,
                                         const LedgerState& ledger,
-                                        const std::vector<PositionRecord>& openPositions) const;
+                                        const std::vector<PositionRecord>& openPositions,
+                                        int buysToday = 0) const;
 
     // Returns sell orders for any open position exceeding maxHoldHours.
     std::vector<SizedOrder> planMaxHoldExits(const std::vector<PositionRecord>& openPositions,

@@ -1,6 +1,10 @@
 #include "algos/AlgoRegistry.hpp"
 #include "algos/AlgoRunner.hpp"
 #include "algos/RRuntimeCheck.hpp"
+#include "backtest/BacktestDriver.hpp"
+#include "backtest/BacktestEngine.hpp"
+#include "backtest/BacktestMetrics.hpp"
+#include "backtest/BacktestReportWriter.hpp"
 #include "backtest/ValidationReport.hpp"
 #include "broker/BrokerReconciler.hpp"
 #include "broker/PaperBroker.hpp"
@@ -59,7 +63,7 @@ void printUsage() {
               << "  llm-gate      Run batched LLM decision gate (Phase 5)\n"
               << "  sync-broker   Reconcile ledger with active broker (Phase 7)\n"
               << "  publish       Build & push hourly static JSON snapshot (Phase 6)\n"
-              << "  backtest      Run historical point-in-time backtest (later phase)\n\n"
+              << "  backtest      Run historical point-in-time backtest (or --paper-summary)\n\n"
               << "Global options:\n"
               << "  --config <path>   Path to TOML config file (default: configs/default.toml)\n"
               << "  --data-dir <path> Override runtime data directory\n"
@@ -237,7 +241,7 @@ int runScan(const quantariat::Config& cfg,
         }
     }
     for (auto& entry : tickers) {
-        auto bars = yahoo.fetchBars(entry.ticker, "1d", now - 120LL * 86400LL);
+        auto bars = yahoo.fetchBars(entry.ticker, "1d", now - 380LL * 86400LL);
         if (!bars.empty()) {
             bRepo.upsertBatch(entry.ticker, "1d", bars);
             // Refresh 20-bar average dollar volume so tier rotation reflects current liquidity.
@@ -1003,16 +1007,215 @@ int runSyncBroker(const quantariat::Config& cfg, quantariat::Logger& logger) {
     return report.ok ? 0 : 1;
 }
 
-int runBacktestSummary(const quantariat::Config& cfg, quantariat::Logger& logger) {
+int runBacktestCommand(const quantariat::Config& cfg,
+                       quantariat::Logger& logger,
+                       const std::vector<std::string>& extras,
+                       int tier) {
+    auto hasFlag = [&](const std::string& f) {
+        return std::find(extras.begin(), extras.end(), f) != extras.end();
+    };
+    auto getOpt = [&](const std::string& name, const std::string& defVal = "") -> std::string {
+        const std::string prefix = name + "=";
+        for (size_t i = 0; i < extras.size(); ++i) {
+            if (extras[i] == name && i + 1 < extras.size()) return extras[i + 1];
+            if (extras[i].rfind(prefix, 0) == 0) return extras[i].substr(prefix.size());
+        }
+        return defVal;
+    };
+    auto splitComma = [](const std::string& s) {
+        std::vector<std::string> out;
+        std::string cur;
+        for (char c : s) {
+            if (c == ',') {
+                if (!cur.empty()) out.push_back(cur);
+                cur.clear();
+            } else if (c != ' ' && c != '\t') {
+                cur.push_back(c);
+            }
+        }
+        if (!cur.empty()) out.push_back(cur);
+        return out;
+    };
+
     quantariat::SqliteDatabase db(cfg.databasePath());
     db.initSchema(cfg.startingCash, cfg.activeBrokerMode);
-    quantariat::LedgerRepo lRepo(db);
-    auto trades = lRepo.listRecentTrades(5000);
-    std::reverse(trades.begin(), trades.end());  // oldest first for FIFO PnL
-    auto summary = quantariat::ValidationReport::compute(trades);
-    std::string text = quantariat::ValidationReport::formatText(summary);
-    logger.info("backtest", "Computed validation summary over " + std::to_string(trades.size()) + " fills");
-    std::cout << text;
+
+    // Legacy FIFO paper-trade summary mode.
+    if (hasFlag("--paper-summary")) {
+        quantariat::LedgerRepo lRepo(db);
+        auto trades = lRepo.listRecentTrades(5000);
+        std::reverse(trades.begin(), trades.end());
+        auto summary = quantariat::ValidationReport::compute(trades);
+        std::string text = quantariat::ValidationReport::formatText(summary);
+        logger.info("backtest", "Computed paper-trade validation summary over " +
+                                    std::to_string(trades.size()) + " fills");
+        std::cout << text;
+        return 0;
+    }
+
+    quantariat::BacktestConfig bt;
+    const int64_t nowTs = quantariat::nowUnixSeconds();
+    std::string fromStr = getOpt("--from");
+    std::string toStr = getOpt("--to");
+    bt.toUnix = toStr.empty() ? nowTs : quantariat::BacktestMetrics::parseDateUtc(toStr);
+    bt.fromUnix = fromStr.empty() ? (bt.toUnix - 365LL * 86400LL)
+                                  : quantariat::BacktestMetrics::parseDateUtc(fromStr);
+
+    std::string fillStr = getOpt("--fill-mode", "open");
+    bt.fillMode = (fillStr == "close") ? quantariat::FillMode::SameClose
+                                       : quantariat::FillMode::NextOpen;
+    std::string tieStr = getOpt("--tie-break", "stop");
+    bt.tieBreak = (tieStr == "target") ? quantariat::TieBreakMode::TargetFirst
+                                       : quantariat::TieBreakMode::StopFirst;
+    bt.wholeShares = hasFlag("--whole-shares");
+    bt.useCache = !hasFlag("--no-cache");
+    bt.cacheDir = (std::filesystem::path(cfg.resolvedDataDir()) / "backtest_cache").string();
+    bt.algosDir = cfg.algosDir;
+    bt.rscriptPath = cfg.rscriptPath;
+
+    bt.startingCash = std::stod(getOpt("--starting-cash", std::to_string(cfg.startingCash)));
+    bt.slippageBps = std::stod(getOpt("--slippage-bps", std::to_string(cfg.paperSlippageBps)));
+    bt.smallCapSlippageBps = std::stod(getOpt("--small-cap-slippage-bps",
+                                              std::to_string(cfg.smallCapSlippageBps)));
+    bt.benchmarkTicker = getOpt("--benchmark", "SPY");
+
+    bt.combiner.consensusMinPct = std::stod(getOpt("--consensus-min-pct", std::to_string(cfg.consensusMinPct)));
+    bt.combiner.minGkyzVol = std::stod(getOpt("--min-gkyz-vol", std::to_string(cfg.minGkyzVol)));
+    bt.combiner.buyEnterThreshold = std::stod(getOpt("--buy-threshold", std::to_string(cfg.buyEnterThreshold)));
+    bt.combiner.buyExitThreshold = std::stod(getOpt("--buy-exit-threshold", std::to_string(bt.combiner.buyExitThreshold)));
+    bt.guardrails.maxPctPerStock = std::stod(getOpt("--max-pct-per-stock", std::to_string(cfg.maxPctPerStock)));
+    bt.guardrails.minOrderDollars = cfg.minOrderDollars;
+    bt.guardrails.minHoldHours = std::stoi(getOpt("--min-hold-hours", std::to_string(cfg.minHoldHours)));
+    bt.guardrails.maxHoldHours = std::stoi(getOpt("--max-hold-hours", std::to_string(cfg.maxHoldHours)));
+    bt.guardrails.maxOpenPositions = std::stoi(getOpt("--max-open-positions", std::to_string(cfg.maxOpenPositions)));
+    bt.guardrails.maxNewBuysPerDay = std::stoi(getOpt("--max-new-buys", std::to_string(cfg.maxNewBuysPerDay)));
+    bt.guardrails.minGkyzVol = bt.combiner.minGkyzVol;
+
+    // Optional per-algo weight overrides: --weights fip_trend_quality.R=1.2,gkyz_squeeze.R=0.0
+    std::map<std::string, double> weightOverrides;
+    std::string weightsOpt = getOpt("--weights");
+    if (!weightsOpt.empty()) {
+        for (const auto& pair : splitComma(weightsOpt)) {
+            auto eqPos = pair.find('=');
+            if (eqPos != std::string::npos) {
+                std::string k = pair.substr(0, eqPos);
+                double v = std::stod(pair.substr(eqPos + 1));
+                weightOverrides[k] = v;
+            }
+        }
+    }
+
+    bt.runAbV2 = hasFlag("--ab-v2");
+    bt.runAblation = hasFlag("--ablate");
+    bt.runSweep = hasFlag("--sweep");
+    bt.runWalkForward = hasFlag("--walk-forward");
+    bt.wfTrainDays = std::stoi(getOpt("--train-days", "120"));
+    bt.wfTestDays = std::stoi(getOpt("--test-days", "40"));
+
+    // Resolve tickers.
+    std::string tickersOpt = getOpt("--tickers");
+    if (!tickersOpt.empty()) {
+        if (std::filesystem::exists(tickersOpt)) {
+            std::ifstream tf(tickersOpt);
+            std::string line;
+            while (std::getline(tf, line)) {
+                auto cols = splitComma(line);
+                if (!cols.empty() && cols[0] != "ticker" && cols[0] != "symbol") {
+                    bt.tickers.push_back(cols[0]);
+                }
+            }
+        } else {
+            bt.tickers = splitComma(tickersOpt);
+        }
+    } else {
+        quantariat::UniverseRepo uRepo(db);
+        auto tierEnum = (tier == 1) ? quantariat::TickerTier::Hot
+                        : (tier == 2) ? quantariat::TickerTier::Warm
+                                      : quantariat::TickerTier::Cold;
+        auto entries = uRepo.listByTier(tierEnum, 500);
+        if (entries.empty()) entries = uRepo.listAllActive();
+        for (const auto& e : entries) {
+            if (e.ticker != "MARKET") bt.tickers.push_back(e.ticker);
+        }
+    }
+
+    if (bt.tickers.empty()) {
+        std::cerr << "[ERROR] No tickers available for backtest. Pass --tickers AAPL,MSFT or run a scan first.\n";
+        return 1;
+    }
+
+    // Resolve algorithms directory (works whether run from repo root, code/, or build/).
+    std::string algosDir = getOpt("--algos-dir", cfg.algosDir);
+    if (!std::filesystem::exists(algosDir)) {
+        for (const char* cand : {"algos", "code/algos", "../algos", "../../algos", "../../../algos"}) {
+            if (std::filesystem::exists(cand) && std::filesystem::is_directory(cand)) {
+                algosDir = cand;
+                break;
+            }
+        }
+    }
+    bt.algosDir = algosDir;
+
+    auto allAlgos = quantariat::AlgoRegistry::scanFolder(bt.algosDir);
+    std::string algosOpt = getOpt("--algos");
+    std::vector<quantariat::AlgoMeta> selectedAlgos;
+    if (!algosOpt.empty()) {
+        auto want = splitComma(algosOpt);
+        for (const auto& a : allAlgos) {
+            if (std::find(want.begin(), want.end(), a.id) != want.end()) {
+                auto copy = a;
+                copy.enabled = true;
+                selectedAlgos.push_back(std::move(copy));
+            }
+        }
+    } else {
+        for (const auto& a : allAlgos) {
+            if (a.enabled || (bt.runAbV2 && a.id == "v2_range_reversion.R") ||
+                weightOverrides.count(a.id)) {
+                auto copy = a;
+                auto wit = weightOverrides.find(copy.id);
+                if (wit != weightOverrides.end()) {
+                    copy.weight = wit->second;
+                    copy.enabled = (wit->second > 0.0);
+                }
+                selectedAlgos.push_back(std::move(copy));
+            }
+        }
+    }
+    if (selectedAlgos.empty()) {
+        std::cerr << "[ERROR] No matching R algorithms found in " << bt.algosDir << "\n";
+        return 1;
+    }
+
+    quantariat::BarRepo bRepo(db);
+    std::string loadStatus;
+    auto data = quantariat::BacktestDriver::loadBars(bRepo, bt, hasFlag("--backfill"), &loadStatus);
+    std::cout << loadStatus << "\n";
+    logger.info("backtest", loadStatus);
+
+    if (data.barsByTicker.empty()) {
+        std::cerr << "[ERROR] No historical 1d bars found. Re-run with --backfill or check tickers.\n";
+        return 1;
+    }
+
+    std::string runStatus;
+    auto tensor = quantariat::BacktestDriver::runAlgos(data, selectedAlgos, bt, &runStatus);
+    std::cout << runStatus << "\n";
+    logger.info("backtest", runStatus);
+
+    auto report = quantariat::BacktestEngine::runFullReport(data, tensor, bt);
+    std::cout << quantariat::BacktestReportWriter::formatCliSummary(report);
+
+    std::string outJson = getOpt("--out-json");
+    if (!outJson.empty()) {
+        quantariat::BacktestReportWriter::writeFile(outJson, quantariat::BacktestReportWriter::toJson(report));
+        std::cout << "Wrote JSON report: " << outJson << "\n";
+    }
+    std::string outHtml = getOpt("--out-html");
+    if (!outHtml.empty()) {
+        quantariat::BacktestReportWriter::writeFile(outHtml, quantariat::BacktestReportWriter::toHtml(report));
+        std::cout << "Wrote HTML tearsheet: " << outHtml << "\n";
+    }
     return 0;
 }
 
@@ -1063,7 +1266,7 @@ int main(int argc, char* argv[]) {
             return runPublish(cfg, logger, dryRun);
         }
         if (args.command == "backtest") {
-            return runBacktestSummary(cfg, logger);
+            return runBacktestCommand(cfg, logger, args.extras, args.tier);
         }
 
         std::cerr << "Unknown command: " << args.command << "\n\n";

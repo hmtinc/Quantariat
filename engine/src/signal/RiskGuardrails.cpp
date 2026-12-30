@@ -28,15 +28,31 @@ double RiskGuardrails::computePositionSize(double cashAvailable,
 std::vector<SizedOrder> RiskGuardrails::planEntries(
     const std::vector<CombinedSignal>& signals,
     const LedgerState& ledger,
-    const std::vector<PositionRecord>& openPositions) const {
+    const std::vector<PositionRecord>& openPositions,
+    int buysToday) const {
     std::set<std::string> held;
     for (const auto& p : openPositions) {
         if (p.status == "open") held.insert(p.ticker);
     }
 
+    int openCount = static_cast<int>(held.size());
+    int remainingOpenSlots = (cfg_.maxOpenPositions > 0)
+                                 ? std::max(0, cfg_.maxOpenPositions - openCount)
+                                 : -1;
+    int remainingDailyBuys = (cfg_.maxNewBuysPerDay > 0)
+                                 ? std::max(0, cfg_.maxNewBuysPerDay - std::max(0, buysToday))
+                                 : -1;
+
+    if (remainingOpenSlots == 0 || remainingDailyBuys == 0) {
+        return {};
+    }
+
     std::vector<CombinedSignal> candidates;
     for (const auto& s : signals) {
         if (s.verdict == "BUY" || s.verdict == "STRONG_BUY") {
+            if (cfg_.minGkyzVol > 0.0 && s.gkyzVol > 0.0 && s.gkyzVol < cfg_.minGkyzVol) {
+                continue;
+            }
             if (!held.count(s.ticker)) {
                 candidates.push_back(s);
             }
@@ -53,6 +69,7 @@ std::vector<SizedOrder> RiskGuardrails::planEntries(
     double remainingCash = ledger.cashAvailable;
 
     for (const auto& c : candidates) {
+        if (remainingOpenSlots == 0 || remainingDailyBuys == 0) break;
         double dollars = computePositionSize(remainingCash, ledger.equityTotal, c.gkyzVol);
         if (dollars <= 0.0) break;
         SizedOrder order;
@@ -62,6 +79,8 @@ std::vector<SizedOrder> RiskGuardrails::planEntries(
         order.reason = "signal_buy";
         orders.push_back(std::move(order));
         remainingCash -= dollars;
+        if (remainingOpenSlots > 0) --remainingOpenSlots;
+        if (remainingDailyBuys > 0) --remainingDailyBuys;
     }
 
     return orders;

@@ -54,6 +54,10 @@ set(QUANTARIAT_CORE_SOURCES
     src/publish/GitSitePublisher.cpp
     src/broker/BrokerReconciler.cpp
     src/backtest/ValidationReport.cpp
+    src/backtest/BacktestMetrics.cpp
+    src/backtest/BacktestDriver.cpp
+    src/backtest/BacktestEngine.cpp
+    src/backtest/BacktestReportWriter.cpp
 )
 
 add_library(quantariat_core STATIC ${QUANTARIAT_CORE_SOURCES})
@@ -155,6 +159,13 @@ if(BUILD_TESTING)
     target_link_libraries(quantariat_tests_options PRIVATE quantariat_core)
     target_compile_options(quantariat_tests_options PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME options_unit_tests COMMAND quantariat_tests_options)
+
+    add_executable(quantariat_tests_backtest tests/test_backtest.cpp)
+    target_link_libraries(quantariat_tests_backtest PRIVATE quantariat_core)
+    target_compile_options(quantariat_tests_backtest PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_definitions(quantariat_tests_backtest PRIVATE
+        QUANTARIAT_ALGOS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../algos")
+    add_test(NAME backtest_unit_tests COMMAND quantariat_tests_backtest)
 endif()
 
 install(TARGETS quantariat RUNTIME DESTINATION bin)

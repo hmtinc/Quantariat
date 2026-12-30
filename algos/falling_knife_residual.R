@@ -1,7 +1,7 @@
 # @name: Falling Knife Residual
 # @horizon: 1d
-# @weight: 0.60
-# @enabled: true
+# @weight: 0.00
+# @enabled: false
 #
 # Batch-aware idiosyncratic washout & blow-off detector. Subtracts the batch
 # median 1-day return (when >= 5 tickers) to isolate single-stock dislocations

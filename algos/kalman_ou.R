@@ -1,7 +1,7 @@
 # @name: Kalman OU Mean Reversion
 # @horizon: 1d
-# @weight: 0.75
-# @enabled: true
+# @weight: 0.00
+# @enabled: false
 #
 # AR(1) / Ornstein-Uhlenbeck half-life & stationarity-gated mean reversion.
 

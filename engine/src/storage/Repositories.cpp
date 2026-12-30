@@ -183,6 +183,37 @@ std::vector<Candle> BarRepo::getRecent(const std::string& ticker,
     return out;
 }
 
+std::vector<Candle> BarRepo::getRange(const std::string& ticker,
+                                      const std::string& timeframe,
+                                      int64_t fromUnix,
+                                      int64_t toUnix) {
+    sqlite3* db = db_.rawHandle();
+    const char* sql =
+        "SELECT bar_time, open, high, low, close, volume FROM bars "
+        "WHERE ticker = ? AND timeframe = ? AND bar_time >= ? AND bar_time <= ? "
+        "ORDER BY bar_time ASC;";
+    sqlite3_stmt* stmt = nullptr;
+    checkPrepare(db, sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr));
+    sqlite3_bind_text(stmt, 1, ticker.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, timeframe.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 3, fromUnix);
+    sqlite3_bind_int64(stmt, 4, toUnix);
+
+    std::vector<Candle> out;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        Candle c;
+        c.t = sqlite3_column_int64(stmt, 0);
+        c.o = sqlite3_column_double(stmt, 1);
+        c.h = sqlite3_column_double(stmt, 2);
+        c.l = sqlite3_column_double(stmt, 3);
+        c.c = sqlite3_column_double(stmt, 4);
+        c.v = sqlite3_column_double(stmt, 5);
+        out.push_back(c);
+    }
+    sqlite3_finalize(stmt);
+    return out;
+}
+
 void NewsRepo::insertIgnore(const Headline& h) {
     sqlite3* db = db_.rawHandle();
     if (h.ticker == "MARKET") {

@@ -1,6 +1,6 @@
 # @name: Overnight vs Intraday Flow
 # @horizon: 1d
-# @weight: 0.60
+# @weight: 0.50
 # @enabled: true
 #
 # Decomposes daily bars into overnight gaps log(O_t / C_{t-1}) vs intraday

@@ -1,6 +1,6 @@
 # @name: GKYZ Volatility Squeeze
 # @horizon: 1d
-# @weight: 0.75
+# @weight: 0.001
 # @enabled: true
 #
 # Garman-Klass-Yang-Zhang drift/gap-robust OHLC volatility estimator & squeeze signal.

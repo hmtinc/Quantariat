@@ -72,6 +72,10 @@ public:
     std::vector<Candle> getRecent(const std::string& ticker,
                                   const std::string& timeframe,
                                   int limit = 250);
+    std::vector<Candle> getRange(const std::string& ticker,
+                                 const std::string& timeframe,
+                                 int64_t fromUnix,
+                                 int64_t toUnix);
 
 private:
     SqliteDatabase& db_;

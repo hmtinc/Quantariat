@@ -1,7 +1,7 @@
 # @name: Bandt-Pompe Permutation Entropy
 # @horizon: 1d
-# @weight: 0.25
-# @enabled: true
+# @weight: 0.00
+# @enabled: false
 #
 # Structured-vs-random-chop regime metric (lower entropy = cleaner structure).
 

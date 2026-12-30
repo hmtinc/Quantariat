@@ -1,7 +1,7 @@
 # @name: Volume Climax Exhaustion
 # @horizon: 1d
-# @weight: 0.50
-# @enabled: true
+# @weight: 0.00
+# @enabled: false
 #
 # Event-driven capitulation flush & parabolic blow-off detector. Requires
 # simultaneous range expansion (TR >= 2.0x ATR20), volume surge (>= 2.2x median

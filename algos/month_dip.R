@@ -1,6 +1,6 @@
 # @name: Month Dip Vol-Normalized
 # @horizon: 1d
-# @weight: 0.75
+# @weight: 0.00
 # @enabled: true
 #
 # Upgraded 20-bar dip reversion aligned with trade-confidence's claude-month-dip:

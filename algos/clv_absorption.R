@@ -1,7 +1,7 @@
 # @name: CLV Volume Absorption
 # @horizon: 1d
-# @weight: 0.55
-# @enabled: true
+# @weight: 0.00
+# @enabled: false
 #
 # Close Location Value (CLV) & dollar-volume Chaikin Money Flow (CMF_14)
 # divergence detector. Fires bullish when price falls over 12 bars while CMF_14

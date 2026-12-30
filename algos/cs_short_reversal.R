@@ -1,6 +1,6 @@
 # @name: Cross-Sectional Short Reversal
 # @horizon: 1d
-# @weight: 0.60
+# @weight: 1.20
 # @enabled: true
 #
 # Batch-aware cross-sectional 5d/20d volatility-scaled reversal. Ranks blended

@@ -1,6 +1,6 @@
 # @name: Frog-in-the-Pan Trend Quality
 # @horizon: 1d
-# @weight: 0.60
+# @weight: 1.20
 # @enabled: true
 #
 # Da-Gurun-Warachka (2014) continuous momentum over up to 60 daily bars.

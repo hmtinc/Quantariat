@@ -1,6 +1,6 @@
 # @name: Amihud Illiquidity Shock Filter
 # @horizon: 1d
-# @weight: 0.25
+# @weight: 0.001
 # @enabled: true
 #
 # Measures thin-book air pockets via |return| / dollar_volume shock vs 20-bar baseline.

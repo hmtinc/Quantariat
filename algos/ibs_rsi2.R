@@ -1,6 +1,6 @@
 # @name: IBS + RSI(2) Swing Reversion
 # @horizon: 1d
-# @weight: 0.65
+# @weight: 0.80
 # @enabled: true
 #
 # Short-horizon 1-3 day swing mean reversion combining 1-day/2-day Internal
