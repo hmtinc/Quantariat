@@ -2,6 +2,7 @@ import SwiftUI
 
 struct OverviewView: View {
     @Bindable var appState: AppState
+    @State private var confirmClearShortlist: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -45,13 +46,28 @@ struct OverviewView: View {
 
             Divider()
 
-            HStack {
+            HStack(spacing: 10) {
                 Text("Latest Shortlist")
                     .font(.headline)
                 Spacer()
                 Text("\(appState.shortlist.count) tickers")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                Button("Clear Shortlist") {
+                    confirmClearShortlist = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(appState.shortlist.isEmpty || !appState.isConnected)
+                .help("Clear cached algorithm evaluations so the next scan rebuilds the shortlist from scratch")
+            }
+            .alert("Clear Shortlist & Evaluations?", isPresented: $confirmClearShortlist) {
+                Button("Clear", role: .destructive) {
+                    appState.clearShortlist()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Removes all cached algorithm scores from the database. Run a Tier-1 or Tier-2 scan afterward to repopulate the shortlist with your current R scripts and weights.")
             }
 
             if appState.shortlist.isEmpty {

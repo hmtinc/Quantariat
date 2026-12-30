@@ -251,6 +251,24 @@ public final class AppState {
         }
     }
 
+    public func clearShortlist() {
+        let c = client
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                _ = try c.clearEvaluations()
+                await MainActor.run {
+                    guard let self else { return }
+                    self.shortlist = []
+                    self.feedbackMessage = "Cleared cached shortlist & evaluations"
+                    self.lastError = nil
+                    self.refreshAll()
+                }
+            } catch {
+                await MainActor.run { self?.lastError = error.localizedDescription }
+            }
+        }
+    }
+
     public func clearLogs() {
         do {
             _ = try client.clearLogs()

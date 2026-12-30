@@ -192,6 +192,18 @@ void testSchedulerAndLocalApiServer() {
     CHECK(aResp.statusCode == 200);
     CHECK(quantariat::JsonValue::parse(aResp.jsonBody).asArray().size() >= 5);
 
+    // /evaluations/clear wipes cached evaluations and shortlist
+    {
+        quantariat::UniverseRepo uRepo(db);
+        uRepo.upsert({"AAPL", "NASDAQ", quantariat::TickerTier::Hot, 1e9, true, 0});
+        quantariat::EvalRepo eRepo(db);
+        eRepo.insert("AAPL", 1000, "combined", 60.0, 0.9, "BUY", 0.8, 0.02, 5.0, 1.0, 0.7, "test");
+        CHECK(quantariat::JsonValue::parse(api.handleRequest("GET", "/shortlist", "").jsonBody).asArray().size() == 1);
+        auto clearEv = api.handleRequest("POST", "/evaluations/clear", "");
+        CHECK(clearEv.statusCode == 200);
+        CHECK(quantariat::JsonValue::parse(api.handleRequest("GET", "/shortlist", "").jsonBody).asArray().empty());
+    }
+
     // /secrets/status NEVER exposes secret values
     auto secResp = api.handleRequest("GET", "/secrets/status", "");
     CHECK(secResp.statusCode == 200);

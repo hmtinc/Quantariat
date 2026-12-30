@@ -174,6 +174,12 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
         return {200, "{\"ok\":true}"};
     }
 
+    if (method == "POST" && path == "/evaluations/clear") {
+        db_.exec("DELETE FROM evaluations;");
+        logger_.info("evaluations", "Cleared cached evaluations and shortlist");
+        return {200, "{\"ok\":true}"};
+    }
+
     if (method == "POST" && path.rfind("/jobs/", 0) == 0 &&
         path.size() > 10 && path.substr(path.size() - 4) == "/run") {
         std::string jobId = path.substr(6, path.size() - 10);

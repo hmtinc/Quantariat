@@ -303,6 +303,10 @@ public struct DaemonClient: Sendable {
         try post("/jobs/clear", payload: Data())
     }
 
+    public func clearEvaluations() throws -> SimpleOkResponse {
+        try post("/evaluations/clear", payload: Data())
+    }
+
     public func clearLogs() throws -> SimpleOkResponse {
         try post("/logs/clear", payload: Data())
     }
