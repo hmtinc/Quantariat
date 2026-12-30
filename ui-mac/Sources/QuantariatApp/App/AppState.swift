@@ -16,7 +16,7 @@ public enum SidebarSection: String, CaseIterable, Identifiable {
         case .marketData: return [.universe, .news, .options]
         case .strategy: return [.algos, .llmGate]
         case .execution: return [.brokerRisk, .publish]
-        case .system: return [.logs]
+        case .system: return [.schedule, .logs]
         }
     }
 }
@@ -31,6 +31,7 @@ public enum SidebarTab: String, CaseIterable, Identifiable {
     case llmGate = "LLM Gate"
     case brokerRisk = "Broker & Risk"
     case publish = "Publish"
+    case schedule = "Schedule"
     case logs = "Logs"
 
     public var id: String { rawValue }
@@ -46,6 +47,7 @@ public enum SidebarTab: String, CaseIterable, Identifiable {
         case .llmGate: return "terminal.fill"
         case .brokerRisk: return "shield.checkered"
         case .publish: return "globe"
+        case .schedule: return "calendar.badge.clock"
         case .logs: return "doc.text.magnifyingglass"
         }
     }
@@ -64,26 +66,53 @@ public final class AppState {
     public var ledger: LedgerSnapshot?
     public var universe: [UniverseItem] = []
     public var llmConfig: LlmConfigSnapshot?
+    public var lmStudioDiscovery: LmStudioModelsResponse?
+    public var isScanningLmStudio: Bool = false
+    public var isTogglingLmStudioServer: Bool = false
     public var riskConfig: RiskConfigSnapshot?
     public var publishConfig: PublishConfigSnapshot?
     public var newsConfig: NewsConfigSnapshot?
     public var newsHeadlines: [NewsHeadlineItem] = []
     public var optionsConfig: OptionsConfigSnapshot?
     public var optionsSnapshots: [OptionsSnapshotItem] = []
+    public var scheduleConfig: ScheduleConfigSnapshot?
     public var secretsStatus: SecretsStatusResponse?
     public var logs: [String] = []
     public var feedbackMessage: String?
 
     public var isRefreshing: Bool = false
+    private var pendingRefresh: Bool = false
+    private var isRefreshingJobs: Bool = false
     private let client: DaemonClient
 
     public init(client: DaemonClient = DaemonClient()) {
         self.client = client
     }
 
+    public func refreshJobs() {
+        guard !isRefreshingJobs else { return }
+        isRefreshingJobs = true
+        let c = client
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let jb = try? c.fetchJobs()
+            await MainActor.run {
+                guard let self else { return }
+                if let jb {
+                    self.jobs = jb
+                    self.isConnected = true
+                }
+                self.isRefreshingJobs = false
+            }
+        }
+    }
+
     public func refreshAll() {
-        guard !isRefreshing else { return }
+        if isRefreshing {
+            pendingRefresh = true
+            return
+        }
         isRefreshing = true
+        pendingRefresh = false
         let c = client
         Task.detached(priority: .userInitiated) { [weak self] in
             do {
@@ -99,6 +128,7 @@ public final class AppState {
                 let nh = try? c.fetchNews()
                 let oc = try? c.fetchOptionsConfig()
                 let os = try? c.fetchOptions()
+                let sc = try? c.fetchScheduleConfig()
                 let ss = try? c.fetchSecretsStatus()
                 let lo = try? c.fetchLogs()
                 await MainActor.run {
@@ -118,11 +148,16 @@ public final class AppState {
                     if let nh { self.newsHeadlines = nh }
                     if let oc { self.optionsConfig = oc }
                     if let os { self.optionsSnapshots = os }
+                    if let sc { self.scheduleConfig = sc }
                     if let ss { self.secretsStatus = ss }
                     if let lo { self.logs = lo }
                     self.isConnected = true
                     self.lastError = nil
                     self.isRefreshing = false
+                    if self.pendingRefresh {
+                        self.pendingRefresh = false
+                        self.refreshAll()
+                    }
                 }
             } catch {
                 await MainActor.run {
@@ -130,6 +165,7 @@ public final class AppState {
                     self.isConnected = false
                     self.lastError = error.localizedDescription
                     self.isRefreshing = false
+                    self.pendingRefresh = false
                 }
             }
         }
@@ -154,9 +190,12 @@ public final class AppState {
         Task.detached(priority: .userInitiated) { [weak self] in
             do {
                 _ = try c.runJob(id: jobId)
+                let jb = try? c.fetchJobs()
                 await MainActor.run {
-                    self?.feedbackMessage = "Triggered \(jobId)"
-                    self?.refreshAll()
+                    guard let self else { return }
+                    if let jb { self.jobs = jb }
+                    self.feedbackMessage = "Triggered \(jobId)"
+                    self.refreshAll()
                 }
             } catch {
                 await MainActor.run { self?.lastError = error.localizedDescription }
@@ -169,9 +208,12 @@ public final class AppState {
         Task.detached(priority: .userInitiated) { [weak self] in
             do {
                 _ = try c.killJob(pid: pid)
+                let jb = try? c.fetchJobs()
                 await MainActor.run {
-                    self?.feedbackMessage = "Stopped PID \(pid)"
-                    self?.refreshAll()
+                    guard let self else { return }
+                    if let jb { self.jobs = jb }
+                    self.feedbackMessage = "Stopped PID \(pid)"
+                    self.refreshAll()
                 }
             } catch {
                 await MainActor.run { self?.lastError = error.localizedDescription }
@@ -188,12 +230,20 @@ public final class AppState {
     }
 
     public func clearFinishedJobs() {
-        do {
-            _ = try client.clearFinishedJobs()
-            feedbackMessage = "Cleared finished jobs"
-            refreshAll()
-        } catch {
-            lastError = error.localizedDescription
+        let c = client
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                _ = try c.clearFinishedJobs()
+                let jb = try? c.fetchJobs()
+                await MainActor.run {
+                    guard let self else { return }
+                    if let jb { self.jobs = jb }
+                    self.feedbackMessage = "Cleared finished jobs"
+                    self.refreshAll()
+                }
+            } catch {
+                await MainActor.run { self?.lastError = error.localizedDescription }
+            }
         }
     }
 
@@ -230,6 +280,9 @@ public final class AppState {
                               claudeEnabled: Bool,
                               claudePath: String,
                               claudeModels: [String],
+                              lmstudioEnabled: Bool,
+                              lmstudioEndpoint: String,
+                              lmstudioModels: [String],
                               llmMode: String,
                               primaryProvider: String,
                               traderModel: String,
@@ -242,6 +295,9 @@ public final class AppState {
                 claudeEnabled: claudeEnabled,
                 claudePath: claudePath.trimmingCharacters(in: .whitespacesAndNewlines),
                 claudeModels: claudeModels,
+                lmstudioEnabled: lmstudioEnabled,
+                lmstudioEndpoint: lmstudioEndpoint.trimmingCharacters(in: .whitespacesAndNewlines),
+                lmstudioModels: lmstudioModels,
                 llmMode: llmMode,
                 primaryProvider: primaryProvider,
                 traderModel: traderModel,
@@ -249,10 +305,93 @@ public final class AppState {
             )
             llmConfig = try client.saveLlmConfig(req)
             status = try client.fetchStatus()
-            feedbackMessage = "Saved LLM CLI settings"
+            feedbackMessage = "Saved LLM Gate settings"
             lastError = nil
         } catch {
             lastError = error.localizedDescription
+        }
+    }
+
+    public func scanLmStudioModels(endpoint: String? = nil) {
+        guard !isScanningLmStudio else { return }
+        isScanningLmStudio = true
+        let c = client
+        let ep = endpoint
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let res = try c.fetchLmStudioModels(endpoint: ep)
+                await MainActor.run {
+                    guard let self else { return }
+                    self.lmStudioDiscovery = res
+                    self.isScanningLmStudio = false
+                    if res.models.isEmpty && !res.error.isEmpty {
+                        self.feedbackMessage = res.error
+                    } else {
+                        let statusText = res.serverReachable ? "server online" : "server offline (via lms CLI)"
+                        self.feedbackMessage = "LM Studio: found \(res.models.count) LLM model(s) — \(statusText)"
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isScanningLmStudio = false
+                    self.lastError = "LM Studio scan failed: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    public func startLmStudioServer(endpoint: String) {
+        guard !isTogglingLmStudioServer else { return }
+        isTogglingLmStudioServer = true
+        let c = client
+        let ep = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let res = try c.startLmStudioServer(endpoint: ep)
+                await MainActor.run {
+                    guard let self else { return }
+                    self.lmStudioDiscovery = res
+                    self.isTogglingLmStudioServer = false
+                    if res.serverReachable {
+                        self.feedbackMessage = "LM Studio local server started at \(res.endpoint)"
+                        self.lastError = nil
+                    } else {
+                        self.lastError = res.error.isEmpty ? "LM Studio server did not come online" : res.error
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isTogglingLmStudioServer = false
+                    self.lastError = "Failed to start LM Studio server: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    public func stopLmStudioServer(endpoint: String) {
+        guard !isTogglingLmStudioServer else { return }
+        isTogglingLmStudioServer = true
+        let c = client
+        let ep = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let res = try c.stopLmStudioServer(endpoint: ep)
+                await MainActor.run {
+                    guard let self else { return }
+                    self.lmStudioDiscovery = res
+                    self.isTogglingLmStudioServer = false
+                    self.feedbackMessage = "Unloaded models and stopped LM Studio local server"
+                    self.lastError = nil
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isTogglingLmStudioServer = false
+                    self.lastError = "Failed to stop LM Studio server: \(error.localizedDescription)"
+                }
+            }
         }
     }
 
@@ -292,6 +431,17 @@ public final class AppState {
             optionsConfig = try client.saveOptionsConfig(req)
             feedbackMessage = "Saved options polling settings"
             lastError = nil
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func saveScheduleConfig(_ req: ScheduleConfigSnapshot) {
+        do {
+            scheduleConfig = try client.saveScheduleConfig(req)
+            feedbackMessage = "Saved task schedule timings (applied live)"
+            lastError = nil
+            refreshAll()
         } catch {
             lastError = error.localizedDescription
         }

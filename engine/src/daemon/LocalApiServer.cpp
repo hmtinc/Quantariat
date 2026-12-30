@@ -5,10 +5,12 @@
 #include "core/Json.hpp"
 #include "core/Clock.hpp"
 #include "core/MarketHours.hpp"
+#include "daemon/Scheduler.hpp"
 #include "data/NewsSources.hpp"
 #include "data/OptionsSource.hpp"
 #include "data/UniverseManager.hpp"
 #include "llm/CliLlmClient.hpp"
+#include "llm/LmStudioClient.hpp"
 #include "storage/Repositories.hpp"
 
 #include <algorithm>
@@ -557,12 +559,142 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
             for (const auto& m : cfg_.claudeModels) cArr.emplace_back(m);
             out["claude_models"] = std::move(cArr);
         }
+        out["lmstudio_enabled"] = cfg_.lmstudioEnabled;
+        out["lmstudio_endpoint"] = cfg_.lmstudioEndpoint;
+        {
+            JsonValue::Array lArr;
+            for (const auto& m : cfg_.lmstudioModels) lArr.emplace_back(m);
+            out["lmstudio_models"] = std::move(lArr);
+        }
         out["active_broker_mode"] = cfg_.activeBrokerMode;
         out["universe_source"] = UniverseManager::readSourceMode(cfg_);
         out["publish_enabled"] = cfg_.publishEnabled;
         out["git_repo_path"] = cfg_.gitRepoPath;
         out["publish_subfolder"] = cfg_.publishSubfolder;
         return {200, out.dump(false)};
+    }
+
+    if (method == "GET" && path == "/config/schedule") {
+        JsonValue out;
+        out["active_window_enabled"] = cfg_.activeWindowEnabled;
+        out["active_window_start_et"] = cfg_.activeWindowStartEt;
+        out["active_window_end_et"] = cfg_.activeWindowEndEt;
+        out["active_window_weekdays_only"] = cfg_.activeWindowWeekdaysOnly;
+        out["in_active_window"] = !cfg_.activeWindowEnabled ||
+                                  Scheduler::isWithinActiveWindow(
+                                      nowUnixSeconds(), cfg_.activeWindowStartEt,
+                                      cfg_.activeWindowEndEt, cfg_.activeWindowWeekdaysOnly);
+        out["tier1_enabled"] = cfg_.tier1Enabled;
+        out["tier1_interval_sec"] = cfg_.tier1IntervalSec;
+        out["tier2_enabled"] = cfg_.tier2Enabled;
+        out["tier2_interval_sec"] = cfg_.tier2IntervalSec;
+        out["tier3_am_enabled"] = cfg_.tier3AmEnabled;
+        out["tier3_am_et"] = cfg_.tier3AmEt;
+        out["tier3_mid_enabled"] = cfg_.tier3MidEnabled;
+        out["tier3_mid_et"] = cfg_.tier3MidEt;
+        out["tier3_enabled"] = cfg_.tier3Enabled;
+        out["tier3_daily_et"] = cfg_.tier3DailyEt;
+        out["news_schedule_enabled"] = cfg_.newsScheduleEnabled;
+        out["news_interval_sec"] = cfg_.newsIntervalSec;
+        out["options_enabled"] = cfg_.optionsEnabled;
+        out["options_interval_sec"] = cfg_.optionsIntervalSec;
+        out["llm_schedule_enabled"] = cfg_.llmScheduleEnabled;
+        out["llm_interval_sec"] = cfg_.llmIntervalSec;
+        out["publish_enabled"] = cfg_.publishEnabled;
+        out["publish_interval_sec"] = cfg_.publishIntervalSec;
+        return {200, out.dump(false)};
+    }
+
+    if (method == "POST" && path == "/config/schedule") {
+        try {
+            JsonValue req = JsonValue::parse(body);
+            auto validHhmm = [](const std::string& s) {
+                return s.size() >= 4 && s.size() <= 5 && s.find(':') != std::string::npos;
+            };
+            if (req.contains("active_window_enabled")) cfg_.activeWindowEnabled = req.at("active_window_enabled").asBool(cfg_.activeWindowEnabled);
+            if (req.contains("active_window_start_et") && req.at("active_window_start_et").isString()) {
+                std::string v = req.at("active_window_start_et").asString();
+                if (validHhmm(v)) cfg_.activeWindowStartEt = v;
+            }
+            if (req.contains("active_window_end_et") && req.at("active_window_end_et").isString()) {
+                std::string v = req.at("active_window_end_et").asString();
+                if (validHhmm(v)) cfg_.activeWindowEndEt = v;
+            }
+            if (req.contains("active_window_weekdays_only")) {
+                cfg_.activeWindowWeekdaysOnly = req.at("active_window_weekdays_only").asBool(cfg_.activeWindowWeekdaysOnly);
+            }
+            if (req.contains("tier1_enabled")) cfg_.tier1Enabled = req.at("tier1_enabled").asBool(cfg_.tier1Enabled);
+            if (req.contains("tier1_interval_sec")) cfg_.tier1IntervalSec = std::clamp(req.at("tier1_interval_sec").asInt(cfg_.tier1IntervalSec), 60, 86400);
+            if (req.contains("tier2_enabled")) cfg_.tier2Enabled = req.at("tier2_enabled").asBool(cfg_.tier2Enabled);
+            if (req.contains("tier2_interval_sec")) cfg_.tier2IntervalSec = std::clamp(req.at("tier2_interval_sec").asInt(cfg_.tier2IntervalSec), 300, 86400);
+            if (req.contains("tier3_am_enabled")) cfg_.tier3AmEnabled = req.at("tier3_am_enabled").asBool(cfg_.tier3AmEnabled);
+            if (req.contains("tier3_am_et") && req.at("tier3_am_et").isString()) {
+                std::string v = req.at("tier3_am_et").asString();
+                if (validHhmm(v)) cfg_.tier3AmEt = v;
+            }
+            if (req.contains("tier3_mid_enabled")) cfg_.tier3MidEnabled = req.at("tier3_mid_enabled").asBool(cfg_.tier3MidEnabled);
+            if (req.contains("tier3_mid_et") && req.at("tier3_mid_et").isString()) {
+                std::string v = req.at("tier3_mid_et").asString();
+                if (validHhmm(v)) cfg_.tier3MidEt = v;
+            }
+            if (req.contains("tier3_enabled")) cfg_.tier3Enabled = req.at("tier3_enabled").asBool(cfg_.tier3Enabled);
+            if (req.contains("tier3_daily_et") && req.at("tier3_daily_et").isString()) {
+                std::string et = req.at("tier3_daily_et").asString();
+                if (validHhmm(et)) cfg_.tier3DailyEt = et;
+            }
+            if (req.contains("news_schedule_enabled")) cfg_.newsScheduleEnabled = req.at("news_schedule_enabled").asBool(cfg_.newsScheduleEnabled);
+            if (req.contains("news_interval_sec")) cfg_.newsIntervalSec = std::clamp(req.at("news_interval_sec").asInt(cfg_.newsIntervalSec), 300, 86400);
+            if (req.contains("options_enabled")) cfg_.optionsEnabled = req.at("options_enabled").asBool(cfg_.optionsEnabled);
+            if (req.contains("options_interval_sec")) cfg_.optionsIntervalSec = std::clamp(req.at("options_interval_sec").asInt(cfg_.optionsIntervalSec), 300, 86400);
+            if (req.contains("llm_schedule_enabled")) cfg_.llmScheduleEnabled = req.at("llm_schedule_enabled").asBool(cfg_.llmScheduleEnabled);
+            if (req.contains("llm_interval_sec")) cfg_.llmIntervalSec = std::clamp(req.at("llm_interval_sec").asInt(cfg_.llmIntervalSec), 300, 86400);
+            if (req.contains("publish_enabled")) cfg_.publishEnabled = req.at("publish_enabled").asBool(cfg_.publishEnabled);
+            if (req.contains("publish_interval_sec")) cfg_.publishIntervalSec = std::clamp(req.at("publish_interval_sec").asInt(cfg_.publishIntervalSec), 60, 86400);
+
+            auto overridePath = std::filesystem::path(cfg_.resolvedDataDir()) / "schedule_config.json";
+            std::error_code ec;
+            std::filesystem::create_directories(overridePath.parent_path(), ec);
+            JsonValue saved;
+            saved["active_window_enabled"] = cfg_.activeWindowEnabled;
+            saved["active_window_start_et"] = cfg_.activeWindowStartEt;
+            saved["active_window_end_et"] = cfg_.activeWindowEndEt;
+            saved["active_window_weekdays_only"] = cfg_.activeWindowWeekdaysOnly;
+            saved["tier1_enabled"] = cfg_.tier1Enabled;
+            saved["tier1_interval_sec"] = cfg_.tier1IntervalSec;
+            saved["tier2_enabled"] = cfg_.tier2Enabled;
+            saved["tier2_interval_sec"] = cfg_.tier2IntervalSec;
+            saved["tier3_am_enabled"] = cfg_.tier3AmEnabled;
+            saved["tier3_am_et"] = cfg_.tier3AmEt;
+            saved["tier3_mid_enabled"] = cfg_.tier3MidEnabled;
+            saved["tier3_mid_et"] = cfg_.tier3MidEt;
+            saved["tier3_enabled"] = cfg_.tier3Enabled;
+            saved["tier3_daily_et"] = cfg_.tier3DailyEt;
+            saved["news_schedule_enabled"] = cfg_.newsScheduleEnabled;
+            saved["news_interval_sec"] = cfg_.newsIntervalSec;
+            saved["options_enabled"] = cfg_.optionsEnabled;
+            saved["options_interval_sec"] = cfg_.optionsIntervalSec;
+            saved["llm_schedule_enabled"] = cfg_.llmScheduleEnabled;
+            saved["llm_interval_sec"] = cfg_.llmIntervalSec;
+            saved["publish_enabled"] = cfg_.publishEnabled;
+            saved["publish_interval_sec"] = cfg_.publishIntervalSec;
+            std::ofstream outFile(overridePath, std::ios::trunc);
+            if (outFile.is_open()) {
+                outFile << saved.dump(true) << "\n";
+            }
+
+            logger_.info("schedule-config", "Updated schedule (window=" + cfg_.activeWindowStartEt + "-" +
+                                            cfg_.activeWindowEndEt + " ET, tier3_am=" + cfg_.tier3AmEt +
+                                            ", tier3_mid=" + cfg_.tier3MidEt + ")");
+            saved["in_active_window"] = !cfg_.activeWindowEnabled ||
+                                        Scheduler::isWithinActiveWindow(
+                                            nowUnixSeconds(), cfg_.activeWindowStartEt,
+                                            cfg_.activeWindowEndEt, cfg_.activeWindowWeekdaysOnly);
+            saved["ok"] = true;
+            return {200, saved.dump(false)};
+        } catch (const std::exception& ex) {
+            return {400, std::string("{\"ok\":false,\"error\":\"") +
+                             JsonValue::escapeString(ex.what()) + "\"}"};
+        }
     }
 
     if (method == "GET" && path == "/options") {
@@ -895,6 +1027,102 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
         }
     }
 
+    auto serializeLmStudioDiscovery = [](const LmStudioDiscovery& disc, bool ok, const std::string& errOverride = "") {
+        JsonValue::Array modelsArr;
+        for (const auto& m : disc.models) {
+            JsonValue obj;
+            obj["id"] = m.id;
+            obj["display_name"] = m.displayName;
+            obj["loaded"] = m.loaded;
+            obj["quantization"] = m.quantization;
+            modelsArr.push_back(std::move(obj));
+        }
+        JsonValue out;
+        out["ok"] = ok;
+        out["endpoint"] = disc.endpoint;
+        out["server_reachable"] = disc.serverReachable;
+        out["source"] = disc.source;
+        out["models"] = std::move(modelsArr);
+        out["error"] = errOverride.empty() ? disc.error : errOverride;
+        return out.dump(false);
+    };
+
+    if (method == "GET" && (path == "/llm/lmstudio/models" || path.rfind("/llm/lmstudio/models?", 0) == 0)) {
+        std::string endpoint = cfg_.lmstudioEndpoint;
+        size_t qpos = path.find('?');
+        if (qpos != std::string::npos) {
+            std::string qs = path.substr(qpos + 1);
+            if (qs.rfind("endpoint=", 0) == 0) {
+                std::string raw = qs.substr(9);
+                std::string decoded;
+                decoded.reserve(raw.size());
+                for (size_t i = 0; i < raw.size(); ++i) {
+                    if (raw[i] == '%' && i + 2 < raw.size()) {
+                        auto hexVal = [](char c) -> int {
+                            if (c >= '0' && c <= '9') return c - '0';
+                            if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+                            if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+                            return -1;
+                        };
+                        int hi = hexVal(raw[i + 1]);
+                        int lo = hexVal(raw[i + 2]);
+                        if (hi >= 0 && lo >= 0) {
+                            decoded.push_back(static_cast<char>((hi << 4) | lo));
+                            i += 2;
+                            continue;
+                        }
+                    } else if (raw[i] == '+') {
+                        decoded.push_back(' ');
+                        continue;
+                    }
+                    decoded.push_back(raw[i]);
+                }
+                if (!decoded.empty()) endpoint = decoded;
+            }
+        }
+        auto disc = LmStudioClient::discoverModels(endpoint);
+        return {200, serializeLmStudioDiscovery(disc, true)};
+    }
+
+    if (method == "POST" && path == "/llm/lmstudio/server/start") {
+        std::string endpoint = cfg_.lmstudioEndpoint;
+        if (!body.empty()) {
+            try {
+                JsonValue req = JsonValue::parse(body);
+                if (req.isObject() && req.contains("endpoint") && req.at("endpoint").isString() &&
+                    !req.at("endpoint").asString().empty()) {
+                    endpoint = req.at("endpoint").asString();
+                }
+            } catch (...) {
+            }
+        }
+        auto [started, msg] = LmStudioClient::startLocalServer(endpoint);
+        logger_.info("lmstudio", std::string("Start local server (") + endpoint + "): " +
+                                 (started ? "ok" : msg));
+        auto disc = LmStudioClient::discoverModels(endpoint);
+        return {started || disc.serverReachable ? 200 : 500,
+                serializeLmStudioDiscovery(disc, started || disc.serverReachable,
+                                           started ? "" : msg)};
+    }
+
+    if (method == "POST" && path == "/llm/lmstudio/server/stop") {
+        std::string endpoint = cfg_.lmstudioEndpoint;
+        if (!body.empty()) {
+            try {
+                JsonValue req = JsonValue::parse(body);
+                if (req.isObject() && req.contains("endpoint") && req.at("endpoint").isString() &&
+                    !req.at("endpoint").asString().empty()) {
+                    endpoint = req.at("endpoint").asString();
+                }
+            } catch (...) {
+            }
+        }
+        auto [stopped, msg] = LmStudioClient::stopLocalServer();
+        logger_.info("lmstudio", std::string("Stop local server: ") + (stopped ? "ok" : msg));
+        auto disc = LmStudioClient::discoverModels(endpoint);
+        return {200, serializeLmStudioDiscovery(disc, stopped, stopped ? "" : msg)};
+    }
+
     if (method == "POST" && path == "/config/llm") {
         try {
             JsonValue req = JsonValue::parse(body);
@@ -918,6 +1146,20 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
                     }
                 }
             }
+            if (req.contains("lmstudio_enabled")) {
+                cfg_.lmstudioEnabled = req.at("lmstudio_enabled").asBool(cfg_.lmstudioEnabled);
+            }
+            if (req.contains("lmstudio_endpoint") && req.at("lmstudio_endpoint").isString()) {
+                cfg_.lmstudioEndpoint = LmStudioClient::normalizeEndpoint(req.at("lmstudio_endpoint").asString());
+            }
+            if (req.contains("lmstudio_models") && req.at("lmstudio_models").isArray()) {
+                cfg_.lmstudioModels.clear();
+                for (const auto& m : req.at("lmstudio_models").asArray()) {
+                    if (m.isString() && !m.asString().empty()) {
+                        cfg_.lmstudioModels.push_back(m.asString());
+                    }
+                }
+            }
             if (req.contains("llm_mode")) cfg_.llmMode = req.at("llm_mode").asString();
             if (req.contains("primary_provider")) cfg_.primaryProvider = req.at("primary_provider").asString();
             if (req.contains("trader_model")) cfg_.traderModel = req.at("trader_model").asString();
@@ -926,17 +1168,21 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
                     req.at("reduced_llm_off_hours").asBool(cfg_.reducedLlmOffHours);
             }
 
-            // Enforce only 1 active CLI provider at a time (keep primary_provider if both true).
-            if (cfg_.agyEnabled && cfg_.claudeEnabled) {
-                if (cfg_.primaryProvider == "claude") cfg_.agyEnabled = false;
-                else cfg_.claudeEnabled = false;
-            }
-            if (cfg_.agyEnabled) cfg_.primaryProvider = "agy";
-            else if (cfg_.claudeEnabled) cfg_.primaryProvider = "claude";
-
+            // Multiple providers are now allowed simultaneously and merged into a single model pool.
             cfg_.enabledProviders.clear();
             if (cfg_.agyEnabled) cfg_.enabledProviders.push_back("agy");
             if (cfg_.claudeEnabled) cfg_.enabledProviders.push_back("claude");
+            if (cfg_.lmstudioEnabled) cfg_.enabledProviders.push_back("lmstudio");
+
+            if (cfg_.traderModel.rfind("agy:", 0) == 0 && cfg_.agyEnabled) {
+                cfg_.primaryProvider = "agy";
+            } else if (cfg_.traderModel.rfind("claude:", 0) == 0 && cfg_.claudeEnabled) {
+                cfg_.primaryProvider = "claude";
+            } else if (cfg_.traderModel.rfind("lmstudio:", 0) == 0 && cfg_.lmstudioEnabled) {
+                cfg_.primaryProvider = "lmstudio";
+            } else if (!cfg_.enabledProviders.empty()) {
+                cfg_.primaryProvider = cfg_.enabledProviders.front();
+            }
 
             // Persist local override file under data_dir so restarts preserve UI settings
             auto overridePath = std::filesystem::path(cfg_.resolvedDataDir()) / "llm_config.json";
@@ -946,6 +1192,8 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
             for (const auto& m : cfg_.agyModels) savedModels.emplace_back(m);
             JsonValue::Array savedClaudeModels;
             for (const auto& m : cfg_.claudeModels) savedClaudeModels.emplace_back(m);
+            JsonValue::Array savedLmStudioModels;
+            for (const auto& m : cfg_.lmstudioModels) savedLmStudioModels.emplace_back(m);
             JsonValue saved;
             saved["agy_enabled"] = cfg_.agyEnabled;
             saved["agy_path"] = cfg_.agyPath;
@@ -953,6 +1201,9 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
             saved["claude_enabled"] = cfg_.claudeEnabled;
             saved["claude_path"] = cfg_.claudePath;
             saved["claude_models"] = savedClaudeModels;
+            saved["lmstudio_enabled"] = cfg_.lmstudioEnabled;
+            saved["lmstudio_endpoint"] = cfg_.lmstudioEndpoint;
+            saved["lmstudio_models"] = savedLmStudioModels;
             saved["llm_mode"] = cfg_.llmMode;
             saved["primary_provider"] = cfg_.primaryProvider;
             saved["trader_model"] = cfg_.traderModel;
@@ -962,10 +1213,11 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
                 outFile << saved.dump(true) << "\n";
             }
 
-            logger_.info("llm-config", "Updated local CLI LLM settings (provider=" +
-                                       cfg_.primaryProvider +
-                                       ", agy_models=" + std::to_string(cfg_.agyModels.size()) +
-                                       ", claude_models=" + std::to_string(cfg_.claudeModels.size()) + ")");
+            logger_.info("llm-config", "Updated LLM settings (providers=" +
+                                       std::to_string(cfg_.enabledProviders.size()) +
+                                       ", agy=" + std::to_string(cfg_.agyEnabled ? cfg_.agyModels.size() : 0) +
+                                       ", claude=" + std::to_string(cfg_.claudeEnabled ? cfg_.claudeModels.size() : 0) +
+                                       ", lmstudio=" + std::to_string(cfg_.lmstudioEnabled ? cfg_.lmstudioModels.size() : 0) + ")");
 
             JsonValue out;
             out["ok"] = true;
@@ -979,6 +1231,9 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
             out["claude_found"] = CliLlmClient::binaryExists(cfg_.claudePath);
             out["claude_resolved_path"] = CliLlmClient::resolveBinaryPath(cfg_.claudePath);
             out["claude_models"] = std::move(savedClaudeModels);
+            out["lmstudio_enabled"] = cfg_.lmstudioEnabled;
+            out["lmstudio_endpoint"] = cfg_.lmstudioEndpoint;
+            out["lmstudio_models"] = std::move(savedLmStudioModels);
             out["llm_mode"] = cfg_.llmMode;
             out["primary_provider"] = cfg_.primaryProvider;
             out["trader_model"] = cfg_.traderModel;

@@ -47,6 +47,7 @@ set(QUANTARIAT_CORE_SOURCES
     src/daemon/ProcessRunner.cpp
     src/daemon/LocalApiServer.cpp
     src/llm/CliLlmClient.cpp
+    src/llm/LmStudioClient.cpp
     src/llm/PromptBuilder.cpp
     src/llm/LlmGate.cpp
     src/publish/SnapshotBuilder.cpp

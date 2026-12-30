@@ -18,6 +18,7 @@
 #include "data/UniverseManager.hpp"
 #include "data/YahooSource.hpp"
 #include "llm/CliLlmClient.hpp"
+#include "llm/LmStudioClient.hpp"
 #include "llm/LlmGate.hpp"
 #include "publish/GitSitePublisher.hpp"
 #include "signal/RiskGuardrails.hpp"
@@ -219,7 +220,8 @@ int runScan(const quantariat::Config& cfg,
     }
 
     auto tier = tierFromInt(tierNum);
-    auto tickers = uRepo.listByTier(tier, tierNum == 1 ? cfg.tier1Max : cfg.tier2Max);
+    const int tierLimit = (tierNum == 1) ? cfg.tier1Max : (tierNum == 2 ? cfg.tier2Max : 1000);
+    auto tickers = uRepo.listByTier(tier, tierLimit);
     quantariat::YahooSource yahoo(2.0, 2);
 
     std::vector<quantariat::AlgoBatchItem> batch;
@@ -238,6 +240,15 @@ int runScan(const quantariat::Config& cfg,
         auto bars = yahoo.fetchBars(entry.ticker, "1d", now - 120LL * 86400LL);
         if (!bars.empty()) {
             bRepo.upsertBatch(entry.ticker, "1d", bars);
+            // Refresh 20-bar average dollar volume so tier rotation reflects current liquidity.
+            size_t startIdx = bars.size() > 20 ? bars.size() - 20 : 0;
+            double dvolSum = 0.0;
+            for (size_t i = startIdx; i < bars.size(); ++i) {
+                dvolSum += bars[i].c * bars[i].v;
+            }
+            if (bars.size() > startIdx) {
+                entry.avgDollarVol = dvolSum / static_cast<double>(bars.size() - startIdx);
+            }
             entry.lastPolledAt = now;
             uRepo.upsert(entry);
             batch.push_back({entry.ticker, "1d", std::move(bars)});
@@ -311,6 +322,56 @@ int runScan(const quantariat::Config& cfg,
                   << " consensus=" << std::setw(4) << std::setprecision(0) << (combined.consensus * 100.0) << "%"
                   << " verdict=" << combined.verdict << "\n";
     }
+
+    // Tier-3 daily scan performs automatic tier rotation across the full active universe:
+    // pins open positions in Hot, promotes top active high-vol movers into Hot/Warm, demotes stale names to Cold.
+    if (tierNum == 3) {
+        quantariat::LedgerRepo lRepo(db);
+        std::vector<std::string> openPosTickers;
+        for (const auto& p : lRepo.listOpenPositions()) {
+            openPosTickers.push_back(p.ticker);
+        }
+
+        auto allEvals = eRepo.listLatestCombined(2000);
+        std::sort(allEvals.begin(), allEvals.end(),
+                  [&](const quantariat::EvaluationRecord& a, const quantariat::EvaluationRecord& b) {
+                      auto rankScore = [&](const quantariat::EvaluationRecord& r) {
+                          double s = std::abs(r.score);
+                          if (cfg.minGkyzVol > 0.0 && r.gkyzVol > 0.0 && r.gkyzVol < cfg.minGkyzVol) s *= 0.25;
+                          if (r.amihudShock >= 3.0) s *= 0.2;
+                          return s;
+                      };
+                      return rankScore(a) > rankScore(b);
+                  });
+
+        std::vector<std::string> movers;
+        const size_t moverQuota = static_cast<size_t>(std::max(25, cfg.tier1Max - static_cast<int>(openPosTickers.size())));
+        for (const auto& r : allEvals) {
+            if (r.amihudShock >= 3.0) continue;
+            if (cfg.minGkyzVol > 0.0 && r.gkyzVol > 0.0 && r.gkyzVol < cfg.minGkyzVol) continue;
+            movers.push_back(r.ticker);
+            if (movers.size() >= moverQuota) break;
+        }
+
+        auto allActive = uRepo.listAllActive();
+        quantariat::UniverseManager uMgr(cfg);
+        auto rotated = uMgr.assignTiers(allActive, openPosTickers, movers);
+        int hotCnt = 0, warmCnt = 0, coldCnt = 0;
+        db.transaction([&]() {
+            for (const auto& entry : rotated) {
+                uRepo.upsert(entry);
+                if (entry.tier == quantariat::TickerTier::Hot) ++hotCnt;
+                else if (entry.tier == quantariat::TickerTier::Warm) ++warmCnt;
+                else ++coldCnt;
+            }
+        });
+        const std::string rotMsg = "Tier-3 rotation complete: hot=" + std::to_string(hotCnt) +
+                                   ", warm=" + std::to_string(warmCnt) +
+                                   ", cold=" + std::to_string(coldCnt) +
+                                   " (pinned " + std::to_string(openPosTickers.size()) + " open position(s))";
+        std::cout << rotMsg << "\n";
+        logger.info("universe", rotMsg);
+    }
     return 0;
 }
 
@@ -357,12 +418,16 @@ int runDaemon(quantariat::Config& cfg,
     quantariat::ProcessRunner runner(selfBinary);
     quantariat::Scheduler scheduler;
 
-    scheduler.registerJob({"scan-tier1", "scan", {"--tier=1"}, cfg.tier1IntervalSec, true, 0});
-    scheduler.registerJob({"scan-tier2", "scan", {"--tier=2"}, cfg.tier2IntervalSec, true, 0});
-    scheduler.registerJob({"llm-gate", "llm-gate", {}, cfg.tier2IntervalSec, cfg.activeBrokerMode == "paper", 0});
-    scheduler.registerJob({"publish", "publish", {}, cfg.publishIntervalSec, cfg.publishEnabled, 0});
-    scheduler.registerJob({"news-refresh", "news-refresh", {}, cfg.newsIntervalSec, true, 0});
-    scheduler.registerJob({"options-refresh", "options-refresh", {}, cfg.optionsIntervalSec, cfg.optionsEnabled, 0});
+    scheduler.registerJob({"scan-tier1", "scan", {"--tier=1"}, cfg.tier1IntervalSec, cfg.tier1Enabled, 0, ""});
+    scheduler.registerJob({"scan-tier2", "scan", {"--tier=2"}, cfg.tier2IntervalSec, cfg.tier2Enabled, 0, ""});
+    scheduler.registerJob({"scan-tier3-am", "scan", {"--tier=3"}, 86400, cfg.tier3AmEnabled, 0, cfg.tier3AmEt});
+    scheduler.registerJob({"scan-tier3-mid", "scan", {"--tier=3"}, 86400, cfg.tier3MidEnabled, 0, cfg.tier3MidEt});
+    scheduler.registerJob({"scan-tier3", "scan", {"--tier=3"}, 86400, false, 0, ""});
+    scheduler.registerJob({"llm-gate", "llm-gate", {}, cfg.llmIntervalSec,
+                           cfg.llmScheduleEnabled && cfg.activeBrokerMode == "paper", 0, ""});
+    scheduler.registerJob({"publish", "publish", {}, cfg.publishIntervalSec, cfg.publishEnabled, 0, ""});
+    scheduler.registerJob({"news-refresh", "news-refresh", {}, cfg.newsIntervalSec, cfg.newsScheduleEnabled, 0, ""});
+    scheduler.registerJob({"options-refresh", "options-refresh", {}, cfg.optionsIntervalSec, cfg.optionsEnabled, 0, ""});
 
     std::atomic<bool> paused{false};
     gStopDaemon.store(false);
@@ -379,9 +444,12 @@ int runDaemon(quantariat::Config& cfg,
     auto describeJobTickers = [&](const std::string& jobId) -> std::string {
         auto dbLock = db.lock();
         quantariat::UniverseRepo uRepo(db);
-        int tierNum = (jobId == "scan-tier1") ? 1 : (jobId == "scan-tier2") ? 2 : 0;
+        int tierNum = (jobId == "scan-tier1") ? 1 :
+                      (jobId == "scan-tier2") ? 2 :
+                      (jobId == "scan-tier3" || jobId == "scan-tier3-am" || jobId == "scan-tier3-mid") ? 3 : 0;
         if (tierNum == 0) return jobId;
-        auto entries = uRepo.listByTier(tierFromInt(tierNum), tierNum == 1 ? cfg.tier1Max : cfg.tier2Max);
+        const int lim = (tierNum == 1) ? cfg.tier1Max : (tierNum == 2 ? cfg.tier2Max : 1000);
+        auto entries = uRepo.listByTier(tierFromInt(tierNum), lim);
         if (entries.empty()) return "No active tickers in tier " + std::to_string(tierNum);
         std::ostringstream oss;
         oss << entries.size() << " tickers: ";
@@ -509,18 +577,36 @@ int runDaemon(quantariat::Config& cfg,
                                   " exited code=" + std::to_string(f.exitCode));
         }
         if (!paused.load()) {
-            // Keep scheduler aligned with runtime UI toggles saved via LocalApiServer.
-            scheduler.setEnabled("publish", cfg.publishEnabled);
-            scheduler.setEnabled("options-refresh", cfg.optionsEnabled);
-            scheduler.setEnabled("llm-gate", cfg.activeBrokerMode == "paper");
-            for (const auto& due : scheduler.dueJobs(quantariat::nowUnixSeconds())) {
-                // Skip automatic spawns if job already running
-                bool running = false;
-                for (const auto& ap : runner.listActive()) {
-                    if (ap.jobId == due.id) running = true;
-                }
-                if (!running) {
-                    spawnJob(due.id, true);
+            // Keep scheduler aligned with runtime UI toggles & timings saved via LocalApiServer.
+            scheduler.updateJob("scan-tier1", cfg.tier1IntervalSec, cfg.tier1Enabled);
+            scheduler.updateJob("scan-tier2", cfg.tier2IntervalSec, cfg.tier2Enabled);
+            scheduler.updateJob("scan-tier3-am", 86400, cfg.tier3AmEnabled, cfg.tier3AmEt);
+            scheduler.updateJob("scan-tier3-mid", 86400, cfg.tier3MidEnabled, cfg.tier3MidEt);
+            scheduler.updateJob("news-refresh", cfg.newsIntervalSec, cfg.newsScheduleEnabled);
+            scheduler.updateJob("options-refresh", cfg.optionsIntervalSec, cfg.optionsEnabled);
+            scheduler.updateJob("llm-gate", cfg.llmIntervalSec,
+                                cfg.llmScheduleEnabled && cfg.activeBrokerMode == "paper");
+            scheduler.updateJob("publish", cfg.publishIntervalSec, cfg.publishEnabled);
+
+            const int64_t nowTs = quantariat::nowUnixSeconds();
+            const bool inWindow = !cfg.activeWindowEnabled ||
+                                  quantariat::Scheduler::isWithinActiveWindow(
+                                      nowTs, cfg.activeWindowStartEt, cfg.activeWindowEndEt,
+                                      cfg.activeWindowWeekdaysOnly);
+            if (inWindow) {
+                for (const auto& due : scheduler.dueJobs(nowTs)) {
+                    // Skip automatic spawns if job already running (also guard scan-tier3-am/mid overlap)
+                    bool running = false;
+                    for (const auto& ap : runner.listActive()) {
+                        if (ap.jobId == due.id) running = true;
+                        if ((due.id == "scan-tier3-am" || due.id == "scan-tier3-mid") &&
+                            (ap.jobId == "scan-tier3-am" || ap.jobId == "scan-tier3-mid" || ap.jobId == "scan-tier3")) {
+                            running = true;
+                        }
+                    }
+                    if (!running) {
+                        spawnJob(due.id, true);
+                    }
                 }
             }
         }
@@ -735,8 +821,16 @@ int runLlmGate(const quantariat::Config& cfg, quantariat::Logger& logger) {
             }
         }
     }
+    if (cfg.lmstudioEnabled) {
+        for (const auto& modelId : cfg.lmstudioModels) {
+            if (!modelId.empty()) {
+                clients.push_back(std::make_shared<quantariat::LmStudioClient>(
+                    cfg.lmstudioEndpoint, modelId));
+            }
+        }
+    }
     if (clients.empty()) {
-        std::cerr << "[ERROR] No LLM CLI provider enabled. Enable agy or claude in LLM Gate settings.\n";
+        std::cerr << "[ERROR] No LLM models enabled. Enable at least one model under Antigravity, Claude Code, or LM Studio in LLM Gate settings.\n";
         return 1;
     }
 
@@ -747,7 +841,8 @@ int runLlmGate(const quantariat::Config& cfg, quantariat::Logger& logger) {
                                    const std::string name = c->providerName();
                                    return name == cfg.traderModel ||
                                           name == "agy:" + cfg.traderModel ||
-                                          name == "claude:" + cfg.traderModel;
+                                          name == "claude:" + cfg.traderModel ||
+                                          name == "lmstudio:" + cfg.traderModel;
                                });
         if (it != clients.end() && it != clients.begin()) {
             std::rotate(clients.begin(), it, it + 1);

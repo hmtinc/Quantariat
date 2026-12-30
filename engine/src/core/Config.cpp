@@ -86,10 +86,24 @@ void applyKeyValue(Config& cfg,
         else if (key == "tier1_max") cfg.tier1Max = std::stoi(val);
         else if (key == "tier2_max") cfg.tier2Max = std::stoi(val);
     } else if (section == "schedule") {
-        if (key == "tier1_interval_sec") cfg.tier1IntervalSec = std::stoi(val);
+        if (key == "active_window_enabled") cfg.activeWindowEnabled = parseBool(val);
+        else if (key == "active_window_start_et") cfg.activeWindowStartEt = unquote(val);
+        else if (key == "active_window_end_et") cfg.activeWindowEndEt = unquote(val);
+        else if (key == "active_window_weekdays_only") cfg.activeWindowWeekdaysOnly = parseBool(val);
+        else if (key == "tier1_enabled") cfg.tier1Enabled = parseBool(val);
+        else if (key == "tier1_interval_sec") cfg.tier1IntervalSec = std::stoi(val);
+        else if (key == "tier2_enabled") cfg.tier2Enabled = parseBool(val);
         else if (key == "tier2_interval_sec") cfg.tier2IntervalSec = std::stoi(val);
+        else if (key == "tier3_am_enabled") cfg.tier3AmEnabled = parseBool(val);
+        else if (key == "tier3_am_et") cfg.tier3AmEt = unquote(val);
+        else if (key == "tier3_mid_enabled") cfg.tier3MidEnabled = parseBool(val);
+        else if (key == "tier3_mid_et") cfg.tier3MidEt = unquote(val);
+        else if (key == "tier3_enabled") cfg.tier3Enabled = parseBool(val);
         else if (key == "tier3_daily_et") cfg.tier3DailyEt = unquote(val);
+        else if (key == "news_schedule_enabled") cfg.newsScheduleEnabled = parseBool(val);
         else if (key == "news_interval_sec") cfg.newsIntervalSec = std::stoi(val);
+        else if (key == "llm_schedule_enabled") cfg.llmScheduleEnabled = parseBool(val);
+        else if (key == "llm_interval_sec") cfg.llmIntervalSec = std::stoi(val);
         else if (key == "publish_interval_sec") cfg.publishIntervalSec = std::stoi(val);
         else if (key == "broker_sync_daily_et") cfg.brokerSyncDailyEt = unquote(val);
     } else if (section == "risk") {
@@ -118,8 +132,9 @@ void applyKeyValue(Config& cfg,
         else if (key == "claude_enabled") cfg.claudeEnabled = parseBool(val);
         else if (key == "claude_path") cfg.claudePath = unquote(val);
         else if (key == "claude_models") cfg.claudeModels = parseStringArray(val);
-        else if (key == "ollama_endpoint") cfg.ollamaEndpoint = unquote(val);
-        else if (key == "ollama_model") cfg.ollamaModel = unquote(val);
+        else if (key == "lmstudio_enabled") cfg.lmstudioEnabled = parseBool(val);
+        else if (key == "lmstudio_endpoint") cfg.lmstudioEndpoint = unquote(val);
+        else if (key == "lmstudio_models") cfg.lmstudioModels = parseStringArray(val);
     } else if (section == "broker") {
         if (key == "active_mode") cfg.activeBrokerMode = unquote(val);
     } else if (section == "publish") {
@@ -252,6 +267,18 @@ Config Config::loadFromFile(const std::string& path) {
                 }
             }
         }
+        if (j.contains("lmstudio_enabled")) cfg.lmstudioEnabled = j.at("lmstudio_enabled").asBool(cfg.lmstudioEnabled);
+        if (j.contains("lmstudio_endpoint") && j.at("lmstudio_endpoint").isString()) {
+            cfg.lmstudioEndpoint = j.at("lmstudio_endpoint").asString();
+        }
+        if (j.contains("lmstudio_models") && j.at("lmstudio_models").isArray()) {
+            cfg.lmstudioModels.clear();
+            for (const auto& m : j.at("lmstudio_models").asArray()) {
+                if (m.isString() && !m.asString().empty()) {
+                    cfg.lmstudioModels.push_back(m.asString());
+                }
+            }
+        }
         if (j.contains("llm_mode")) cfg.llmMode = j.at("llm_mode").asString();
         if (j.contains("primary_provider")) cfg.primaryProvider = j.at("primary_provider").asString();
         if (j.contains("trader_model")) cfg.traderModel = j.at("trader_model").asString();
@@ -261,6 +288,7 @@ Config Config::loadFromFile(const std::string& path) {
         cfg.enabledProviders.clear();
         if (cfg.agyEnabled) cfg.enabledProviders.push_back("agy");
         if (cfg.claudeEnabled) cfg.enabledProviders.push_back("claude");
+        if (cfg.lmstudioEnabled) cfg.enabledProviders.push_back("lmstudio");
     });
 
     loadOverride("risk_config.json", [&](const JsonValue& j) {
@@ -312,6 +340,31 @@ Config Config::loadFromFile(const std::string& path) {
         if (j.contains("interval_sec")) cfg.optionsIntervalSec = j.at("interval_sec").asInt(cfg.optionsIntervalSec);
         if (j.contains("max_tickers_per_run")) cfg.optionsMaxTickers = j.at("max_tickers_per_run").asInt(cfg.optionsMaxTickers);
         if (j.contains("only_during_market_hours")) cfg.optionsOnlyMarketHours = j.at("only_during_market_hours").asBool(cfg.optionsOnlyMarketHours);
+    });
+
+    loadOverride("schedule_config.json", [&](const JsonValue& j) {
+        if (j.contains("active_window_enabled")) cfg.activeWindowEnabled = j.at("active_window_enabled").asBool(cfg.activeWindowEnabled);
+        if (j.contains("active_window_start_et")) cfg.activeWindowStartEt = j.at("active_window_start_et").asString();
+        if (j.contains("active_window_end_et")) cfg.activeWindowEndEt = j.at("active_window_end_et").asString();
+        if (j.contains("active_window_weekdays_only")) cfg.activeWindowWeekdaysOnly = j.at("active_window_weekdays_only").asBool(cfg.activeWindowWeekdaysOnly);
+        if (j.contains("tier1_enabled")) cfg.tier1Enabled = j.at("tier1_enabled").asBool(cfg.tier1Enabled);
+        if (j.contains("tier1_interval_sec")) cfg.tier1IntervalSec = j.at("tier1_interval_sec").asInt(cfg.tier1IntervalSec);
+        if (j.contains("tier2_enabled")) cfg.tier2Enabled = j.at("tier2_enabled").asBool(cfg.tier2Enabled);
+        if (j.contains("tier2_interval_sec")) cfg.tier2IntervalSec = j.at("tier2_interval_sec").asInt(cfg.tier2IntervalSec);
+        if (j.contains("tier3_am_enabled")) cfg.tier3AmEnabled = j.at("tier3_am_enabled").asBool(cfg.tier3AmEnabled);
+        if (j.contains("tier3_am_et")) cfg.tier3AmEt = j.at("tier3_am_et").asString();
+        if (j.contains("tier3_mid_enabled")) cfg.tier3MidEnabled = j.at("tier3_mid_enabled").asBool(cfg.tier3MidEnabled);
+        if (j.contains("tier3_mid_et")) cfg.tier3MidEt = j.at("tier3_mid_et").asString();
+        if (j.contains("tier3_enabled")) cfg.tier3Enabled = j.at("tier3_enabled").asBool(cfg.tier3Enabled);
+        if (j.contains("tier3_daily_et")) cfg.tier3DailyEt = j.at("tier3_daily_et").asString();
+        if (j.contains("news_schedule_enabled")) cfg.newsScheduleEnabled = j.at("news_schedule_enabled").asBool(cfg.newsScheduleEnabled);
+        if (j.contains("news_interval_sec")) cfg.newsIntervalSec = j.at("news_interval_sec").asInt(cfg.newsIntervalSec);
+        if (j.contains("options_enabled")) cfg.optionsEnabled = j.at("options_enabled").asBool(cfg.optionsEnabled);
+        if (j.contains("options_interval_sec")) cfg.optionsIntervalSec = j.at("options_interval_sec").asInt(cfg.optionsIntervalSec);
+        if (j.contains("llm_schedule_enabled")) cfg.llmScheduleEnabled = j.at("llm_schedule_enabled").asBool(cfg.llmScheduleEnabled);
+        if (j.contains("llm_interval_sec")) cfg.llmIntervalSec = j.at("llm_interval_sec").asInt(cfg.llmIntervalSec);
+        if (j.contains("publish_enabled")) cfg.publishEnabled = j.at("publish_enabled").asBool(cfg.publishEnabled);
+        if (j.contains("publish_interval_sec")) cfg.publishIntervalSec = j.at("publish_interval_sec").asInt(cfg.publishIntervalSec);
     });
 
     return cfg;

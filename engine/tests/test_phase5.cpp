@@ -4,6 +4,7 @@
 #include "core/SecretsStore.hpp"
 #include "daemon/LocalApiServer.hpp"
 #include "llm/CliLlmClient.hpp"
+#include "llm/LmStudioClient.hpp"
 #include "llm/LlmGate.hpp"
 #include "llm/PromptBuilder.hpp"
 #include "storage/Repositories.hpp"
@@ -83,6 +84,94 @@ void testCliLlmClientMockExec() {
     auto r2 = claude.complete("sys", "check NVDA");
     CHECK(r2.ok);
     CHECK(capturedCmd.find(" -p ") != std::string::npos);
+}
+
+void testLmStudioClientAndDiscovery() {
+    std::string capturedUrl;
+    std::string capturedBody;
+    std::string capturedUnloadCmd;
+    quantariat::LmStudioClient lms(
+        "http://127.0.0.1:1234/", "qwen3.5-4b",
+        [&](const std::string& url, const std::string& body) {
+            capturedUrl = url;
+            capturedBody = body;
+            return std::make_pair(
+                200,
+                std::string(R"JSON({"choices":[{"message":{"content":"<think>evaluating [NVDA] setup</think>\n[{\"ticker\":\"NVDA\",\"decision\":\"approve\",\"side\":\"buy\",\"target_dollars\":450,\"reason\":\"clean\"}]"}}]})JSON"));
+        },
+        true,
+        [&](const std::string& cmd) {
+            capturedUnloadCmd = cmd;
+            return std::make_pair(0, std::string(""));
+        });
+    CHECK(lms.providerName() == "lmstudio:qwen3.5-4b");
+    auto resp = lms.complete("sys prompt", "user prompt");
+    CHECK(resp.ok);
+    CHECK(capturedUrl == "http://127.0.0.1:1234/v1/chat/completions");
+    CHECK(capturedBody.find("\"model\":\"qwen3.5-4b\"") != std::string::npos);
+    CHECK(capturedBody.find("\"reasoning_effort\":\"none\"") != std::string::npos);
+    CHECK(capturedBody.find("\"max_tokens\":2048") != std::string::npos);
+    // Verify local model is automatically unloaded from RAM immediately after completion
+    CHECK(capturedUnloadCmd.find(" unload 'qwen3.5-4b'") != std::string::npos);
+    CHECK(quantariat::LmStudioClient::isLocalEndpoint("http://127.0.0.1:1234"));
+    CHECK(quantariat::LmStudioClient::isLocalEndpoint("http://localhost:1234"));
+    CHECK(!quantariat::LmStudioClient::isLocalEndpoint("http://192.168.1.50:1234"));
+    CHECK(quantariat::LmStudioClient::extractPort("http://127.0.0.1:1234") == 1234);
+    CHECK(quantariat::LmStudioClient::extractPort("http://localhost:8088/") == 8088);
+    CHECK(quantariat::LmStudioClient::extractPort("http://localhost") == 1234);
+
+    std::vector<std::string> serverCmds;
+    auto [startOk, _sMsg] = quantariat::LmStudioClient::startLocalServer(
+        "http://127.0.0.1:1234",
+        [&](const std::string& cmd) {
+            serverCmds.push_back(cmd);
+            return std::make_pair(0, std::string("Server started"));
+        });
+    CHECK(startOk);
+    CHECK(serverCmds.size() == 1);
+    CHECK(serverCmds[0].find("server start --port 1234") != std::string::npos);
+
+    auto [remoteOk, _rMsg] = quantariat::LmStudioClient::startLocalServer(
+        "http://192.168.1.50:1234",
+        [&](const std::string&) { return std::make_pair(0, std::string("")); });
+    CHECK(!remoteOk);
+
+    serverCmds.clear();
+    auto [stopOk, _stMsg] = quantariat::LmStudioClient::stopLocalServer(
+        [&](const std::string& cmd) {
+            serverCmds.push_back(cmd);
+            return std::make_pair(0, std::string("Server stopped"));
+        });
+    CHECK(stopOk);
+    CHECK(serverCmds.size() == 2);
+    CHECK(serverCmds[0].find("unload --all") != std::string::npos);
+    CHECK(serverCmds[1].find("server stop") != std::string::npos);
+    // Verify <think> block with brackets is stripped cleanly before JSON array parsing
+    auto decisions = quantariat::LlmGate::parseDecisions(resp.text);
+    CHECK(decisions.size() == 1);
+    CHECK(decisions[0].ticker == "NVDA");
+    CHECK(decisions[0].decision == "approve");
+
+    // Discovery via /api/v0/models filters out embedding models
+    auto discHttp = quantariat::LmStudioClient::discoverModels(
+        "http://127.0.0.1:1234",
+        [](const std::string& url) {
+            if (url.find("/api/v0/models") != std::string::npos) {
+                return std::make_pair(
+                    200,
+                    std::string(R"JSON({"data":[
+                        {"id":"qwen3.5-4b","type":"llm","state":"loaded","quantization":"Q4_K_M"},
+                        {"id":"text-embedding-nomic-embed-text-v1.5","type":"embedding","state":"not-loaded"}
+                    ]})JSON"));
+            }
+            return std::make_pair(404, std::string(""));
+        },
+        [](const std::string&) { return std::make_pair(1, std::string("")); });
+    CHECK(discHttp.serverReachable);
+    CHECK(discHttp.models.size() == 1);
+    CHECK(discHttp.models[0].id == "qwen3.5-4b");
+    CHECK(discHttp.models[0].loaded);
+    CHECK(discHttp.models[0].quantization == "Q4_K_M");
 }
 
 void testPromptBuilderAndUntrustedNews() {
@@ -206,19 +295,27 @@ void testConfigAndApiRoundTrip() {
       "claude_enabled": true,
       "claude_path": "/opt/homebrew/bin/claude",
       "claude_models": ["opus", "sonnet"],
+      "lmstudio_enabled": true,
+      "lmstudio_endpoint": "http://127.0.0.1:1234/",
+      "lmstudio_models": ["qwen3.5-4b"],
       "llm_mode": "consensus",
       "primary_provider": "agy",
-      "trader_model": "claude-opus-5-5-medium"
+      "trader_model": "lmstudio:qwen3.5-4b"
     })JSON";
     CHECK(api.handleRequest("POST", "/config/llm", postBody).statusCode == 200);
-    // Single-provider enforcement keeps only primary_provider (agy) enabled
-    CHECK(cfg.enabledProviders.size() == 1);
+    // Multi-provider support keeps all enabled providers active simultaneously
+    CHECK(cfg.enabledProviders.size() == 3);
     CHECK(cfg.agyEnabled == true);
-    CHECK(cfg.claudeEnabled == false);
+    CHECK(cfg.claudeEnabled == true);
+    CHECK(cfg.lmstudioEnabled == true);
+    CHECK(cfg.lmstudioEndpoint == "http://127.0.0.1:1234");
+    CHECK(cfg.lmstudioModels.size() == 1);
+    CHECK(cfg.lmstudioModels[0] == "qwen3.5-4b");
     CHECK(cfg.agyModels.size() == 2);
     CHECK(cfg.claudeModels.size() == 2);
     CHECK(cfg.claudeModels[0] == "opus");
-    CHECK(cfg.traderModel == "claude-opus-5-5-medium");
+    CHECK(cfg.traderModel == "lmstudio:qwen3.5-4b");
+    CHECK(cfg.primaryProvider == "lmstudio");
     CHECK(std::filesystem::exists(dir / "llm_config.json"));
 
     auto sec = quantariat::JsonValue::parse(api.handleRequest("GET", "/secrets/status", "").jsonBody);
@@ -232,6 +329,7 @@ void testConfigAndApiRoundTrip() {
 
 int main() {
     runTest("CliLlmClientMockExec", testCliLlmClientMockExec);
+    runTest("LmStudioClientAndDiscovery", testLmStudioClientAndDiscovery);
     runTest("PromptBuilderAndUntrustedNews", testPromptBuilderAndUntrustedNews);
     runTest("LlmGateModesAndAuditLog", testLlmGateModesAndAuditLog);
     runTest("ConfigAndApiRoundTrip", testConfigAndApiRoundTrip);

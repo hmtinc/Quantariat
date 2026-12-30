@@ -66,20 +66,46 @@ final class QuantariatAppTests: XCTestCase {
           "agy_path": "agy",
           "agy_found": true,
           "agy_resolved_path": "/Users/harsh/.local/bin/agy",
-          "claude_enabled": false,
+          "claude_enabled": true,
           "claude_path": "claude",
           "claude_found": false,
-          "claude_resolved_path": ""
+          "claude_resolved_path": "",
+          "lmstudio_enabled": true,
+          "lmstudio_endpoint": "http://127.0.0.1:1234",
+          "lmstudio_models": ["qwen3.5-4b"]
         }
         """.data(using: .utf8)!
 
         let decoded = try JSONDecoder().decode(LlmConfigSnapshot.self, from: json)
         XCTAssertTrue(decoded.agyEnabled)
         XCTAssertTrue(decoded.agyFound)
-        XCTAssertFalse(decoded.claudeEnabled)
+        XCTAssertTrue(decoded.claudeEnabled)
+        XCTAssertEqual(decoded.lmstudioEnabled, true)
+        XCTAssertEqual(decoded.lmstudioEndpoint, "http://127.0.0.1:1234")
+        XCTAssertEqual(decoded.lmstudioModels, ["qwen3.5-4b"])
         XCTAssertEqual(decoded.llmMode, "consensus")
         XCTAssertEqual(decoded.reducedLlmOffHours, true)
         XCTAssertEqual(decoded.agyResolvedPath, "/Users/harsh/.local/bin/agy")
+
+        let lmsJson = """
+        {
+          "ok": true,
+          "endpoint": "http://127.0.0.1:1234",
+          "server_reachable": false,
+          "source": "cli",
+          "models": [
+            {"id": "qwen3.5-4b", "display_name": "Qwen3.5 4B", "loaded": false, "quantization": "Q4_K_M"}
+          ],
+          "error": "LM Studio server is offline"
+        }
+        """.data(using: .utf8)!
+        let lms = try JSONDecoder().decode(LmStudioModelsResponse.self, from: lmsJson)
+        XCTAssertTrue(lms.ok)
+        XCTAssertFalse(lms.serverReachable)
+        XCTAssertEqual(lms.models.count, 1)
+        XCTAssertEqual(lms.models[0].id, "qwen3.5-4b")
+        XCTAssertEqual(lms.models[0].displayName, "Qwen3.5 4B")
+        XCTAssertEqual(lms.models[0].quantization, "Q4_K_M")
     }
 
     func testDecodeUniverseAndRiskConfig() throws {
@@ -190,6 +216,35 @@ final class QuantariatAppTests: XCTestCase {
         let grouped = SidebarSection.allCases.flatMap(\.tabs)
         XCTAssertEqual(grouped.count, SidebarTab.allCases.count)
         XCTAssertEqual(Set(grouped), Set(SidebarTab.allCases))
+
+        let schedJson = """
+        {
+          "active_window_enabled": true,
+          "active_window_start_et": "05:00",
+          "active_window_end_et": "19:00",
+          "active_window_weekdays_only": true,
+          "in_active_window": true,
+          "tier1_enabled": true, "tier1_interval_sec": 300,
+          "tier2_enabled": true, "tier2_interval_sec": 3600,
+          "tier3_am_enabled": true, "tier3_am_et": "08:30",
+          "tier3_mid_enabled": true, "tier3_mid_et": "13:00",
+          "news_schedule_enabled": true, "news_interval_sec": 3600,
+          "options_enabled": true, "options_interval_sec": 1800,
+          "llm_schedule_enabled": true, "llm_interval_sec": 3600,
+          "publish_enabled": false, "publish_interval_sec": 1200
+        }
+        """.data(using: .utf8)!
+        let sched = try JSONDecoder().decode(ScheduleConfigSnapshot.self, from: schedJson)
+        XCTAssertTrue(sched.activeWindowEnabled)
+        XCTAssertEqual(sched.activeWindowStartEt, "05:00")
+        XCTAssertEqual(sched.activeWindowEndEt, "19:00")
+        XCTAssertTrue(sched.activeWindowWeekdaysOnly)
+        XCTAssertEqual(sched.inActiveWindow, true)
+        XCTAssertEqual(sched.tier3AmEt, "08:30")
+        XCTAssertEqual(sched.tier3MidEt, "13:00")
+        XCTAssertEqual(sched.tier1IntervalSec, 300)
+        XCTAssertTrue(sched.tier3AmEnabled)
+        XCTAssertTrue(sched.tier3MidEnabled)
     }
 
     func testDaemonManagerBinaryResolution() throws {
@@ -204,5 +259,8 @@ final class QuantariatAppTests: XCTestCase {
 
         let resolved = DaemonManager.resolveDaemonBinary(bundleURL: tmp)
         XCTAssertEqual(resolved, fakeBin.path)
+        XCTAssertTrue(DaemonManager.isLocalEndpoint("http://127.0.0.1:1234"))
+        XCTAssertTrue(DaemonManager.isLocalEndpoint("http://localhost:1234"))
+        XCTAssertFalse(DaemonManager.isLocalEndpoint("http://192.168.1.50:1234"))
     }
 }

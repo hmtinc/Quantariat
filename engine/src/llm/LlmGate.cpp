@@ -17,21 +17,34 @@ LlmGate::LlmGate(std::string mode,
       auditRepo_(auditRepo) {}
 
 std::string LlmGate::extractJsonPayload(const std::string& rawText) {
-    // Strip markdown ```json ... ``` fences if CLI wrapped the response.
-    size_t fenceStart = rawText.find("```");
+    // Strip <think>...</think> reasoning blocks emitted by local reasoning models (e.g. Qwen3 / DeepSeek-R1).
+    std::string cleaned = rawText;
+    while (true) {
+        size_t tStart = cleaned.find("<think>");
+        if (tStart == std::string::npos) break;
+        size_t tEnd = cleaned.find("</think>", tStart + 7);
+        if (tEnd == std::string::npos) {
+            cleaned.erase(tStart);
+            break;
+        }
+        cleaned.erase(tStart, (tEnd + 8) - tStart);
+    }
+
+    // Strip markdown ```json ... ``` fences if CLI/model wrapped the response.
+    size_t fenceStart = cleaned.find("```");
     if (fenceStart != std::string::npos) {
-        size_t nl = rawText.find('\n', fenceStart);
-        size_t fenceEnd = rawText.find("```", nl == std::string::npos ? fenceStart + 3 : nl);
+        size_t nl = cleaned.find('\n', fenceStart);
+        size_t fenceEnd = cleaned.find("```", nl == std::string::npos ? fenceStart + 3 : nl);
         if (nl != std::string::npos && fenceEnd != std::string::npos && fenceEnd > nl) {
-            return rawText.substr(nl + 1, fenceEnd - nl - 1);
+            return cleaned.substr(nl + 1, fenceEnd - nl - 1);
         }
     }
-    size_t arrStart = rawText.find('[');
-    size_t arrEnd = rawText.rfind(']');
+    size_t arrStart = cleaned.find('[');
+    size_t arrEnd = cleaned.rfind(']');
     if (arrStart != std::string::npos && arrEnd != std::string::npos && arrEnd > arrStart) {
-        return rawText.substr(arrStart, arrEnd - arrStart + 1);
+        return cleaned.substr(arrStart, arrEnd - arrStart + 1);
     }
-    return rawText;
+    return cleaned;
 }
 
 std::vector<LlmDecision> LlmGate::parseDecisions(const std::string& rawText) {

@@ -48,15 +48,21 @@ struct JobsView: View {
                                 item.status == "running" ? .blue :
                                 item.status == "killed" ? .orange : .red
                             )
+                            .id("st-\(item.id)-\(item.status)")
                     }
                     .width(min: 75, ideal: 85)
-                    TableColumn("Exit") { item in Text("\(item.exitCode)").monospacedDigit() }
-                        .width(min: 45, ideal: 55)
+                    TableColumn("Exit") { item in
+                        Text("\(item.exitCode)")
+                            .monospacedDigit()
+                            .id("ex-\(item.id)-\(item.exitCode)-\(item.status)")
+                    }
+                    .width(min: 45, ideal: 55)
                     TableColumn("Summary & Tickers") { item in
                         Text(item.summary.isEmpty ? "—" : item.summary)
                             .font(.caption.monospaced())
                             .lineLimit(2)
                             .help(item.summary)
+                            .id("sm-\(item.id)-\(item.status)-\(item.summary)")
                     }
                     TableColumn("Actions") { item in
                         HStack(spacing: 6) {
@@ -78,6 +84,7 @@ struct JobsView: View {
                                 .buttonStyle(.bordered)
                             }
                         }
+                        .id("ac-\(item.id)-\(item.status)-\(item.hasLog ?? false)")
                     }
                     .width(min: 120, ideal: 140)
                 }
@@ -85,13 +92,15 @@ struct JobsView: View {
             }
 
             if let job = selectedJob {
+                let latestJob = appState.jobs.first(where: { $0.id == job.id }) ?? job
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Label("Live Output — \(job.jobName) (PID \(job.pid))", systemImage: "terminal")
+                        Label("Live Output — \(latestJob.jobName) (PID \(latestJob.pid))", systemImage: "terminal")
                             .font(.headline)
                         Spacer()
                         Button("Refresh") {
-                            liveOutput = appState.fetchJobLog(pid: job.pid)
+                            liveOutput = appState.fetchJobLog(pid: latestJob.pid)
+                            appState.refreshJobs()
                         }
                         .buttonStyle(.bordered)
                         Button("Close") {
@@ -100,8 +109,8 @@ struct JobsView: View {
                         .buttonStyle(.bordered)
                     }
 
-                    if !job.summary.isEmpty {
-                        Text("Input / Summary: \(job.summary)")
+                    if !latestJob.summary.isEmpty {
+                        Text("Input / Summary: \(latestJob.summary)")
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
@@ -124,6 +133,14 @@ struct JobsView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .task {
+            // Auto-poll jobs every 2 seconds while Jobs & Tasks view is open so running
+            // rows transition cleanly to OK / ERROR / KILLED without manual refresh.
+            while !Task.isCancelled {
+                appState.refreshJobs()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
         .onDisappear { stopTailing() }
     }
 
@@ -135,7 +152,7 @@ struct JobsView: View {
             Task { @MainActor in
                 guard let current = selectedJob else { return }
                 liveOutput = appState.fetchJobLog(pid: current.pid)
-                appState.refreshAll()
+                appState.refreshJobs()
             }
         }
     }

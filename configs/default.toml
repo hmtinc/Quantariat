@@ -19,10 +19,24 @@ tier1_max = 150
 tier2_max = 500
 
 [schedule]
+active_window_enabled = true
+active_window_start_et = "05:00"
+active_window_end_et = "19:00"
+active_window_weekdays_only = true
+tier1_enabled = true
 tier1_interval_sec = 300
+tier2_enabled = true
 tier2_interval_sec = 3600
+tier3_am_enabled = true
+tier3_am_et = "08:30"
+tier3_mid_enabled = true
+tier3_mid_et = "13:00"
+tier3_enabled = true
 tier3_daily_et = "16:30"
+news_schedule_enabled = true
 news_interval_sec = 3600
+llm_schedule_enabled = true
+llm_interval_sec = 3600
 publish_interval_sec = 1200
 broker_sync_daily_et = "17:00"
 
@@ -53,8 +67,9 @@ agy_models = ["gemini-helium-medium"]
 claude_enabled = false
 claude_path = "claude"
 claude_models = ["sonnet"]
-ollama_endpoint = "http://127.0.0.1:11434"
-ollama_model = "llama3.1:8b"
+lmstudio_enabled = false
+lmstudio_endpoint = "http://127.0.0.1:1234"
+lmstudio_models = []
 
 [broker]
 # Active mode: "paper" | "ibkr" | "questrade"

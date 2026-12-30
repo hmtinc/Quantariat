@@ -196,6 +196,13 @@ public struct DaemonClient: Sendable {
         return try post("/config/options", payload: body)
     }
 
+    public func fetchScheduleConfig() throws -> ScheduleConfigSnapshot { try get("/config/schedule") }
+
+    public func saveScheduleConfig(_ req: ScheduleConfigSnapshot) throws -> ScheduleConfigSnapshot {
+        let body = try JSONEncoder().encode(req)
+        return try post("/config/schedule", payload: body)
+    }
+
     public func savePublishConfig(_ req: PublishConfigSnapshot) throws -> PublishConfigSnapshot {
         let body = try JSONEncoder().encode(req)
         return try post("/config/publish", payload: body)
@@ -204,6 +211,24 @@ public struct DaemonClient: Sendable {
     public func saveLlmConfig(_ req: LlmConfigUpdateRequest) throws -> LlmConfigSnapshot {
         let body = try JSONEncoder().encode(req)
         return try post("/config/llm", payload: body)
+    }
+
+    public func fetchLmStudioModels(endpoint: String? = nil) throws -> LmStudioModelsResponse {
+        if let ep = endpoint?.trimmingCharacters(in: .whitespacesAndNewlines), !ep.isEmpty,
+           let encoded = ep.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            return try get("/llm/lmstudio/models?endpoint=\(encoded)")
+        }
+        return try get("/llm/lmstudio/models")
+    }
+
+    public func startLmStudioServer(endpoint: String) throws -> LmStudioModelsResponse {
+        let body = try JSONSerialization.data(withJSONObject: ["endpoint": endpoint])
+        return try post("/llm/lmstudio/server/start", payload: body)
+    }
+
+    public func stopLmStudioServer(endpoint: String) throws -> LmStudioModelsResponse {
+        let body = try JSONSerialization.data(withJSONObject: ["endpoint": endpoint])
+        return try post("/llm/lmstudio/server/stop", payload: body)
     }
 
     public func saveRiskConfig(_ req: RiskConfigSnapshot) throws -> RiskConfigSnapshot {

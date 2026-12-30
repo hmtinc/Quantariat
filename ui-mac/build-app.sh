@@ -115,9 +115,9 @@ touch "$APP_DIR"
 echo "Created: $APP_DIR"
 
 if [[ "${1:-}" == "--relaunch" ]]; then
-    echo "Relaunching Quantariat.app (testing auto-start daemon)..."
+    echo "Relaunching Quantariat.app (testing auto-start daemon + LM Studio if enabled)..."
     pkill -x QuantariatApp 2>/dev/null || true
     pkill -f "quantariat daemon" 2>/dev/null || true
     sleep 1
-    open "$APP_DIR" --args --auto-start-daemon
+    open "$APP_DIR" --args --auto-start-daemon --auto-start-lmstudio
 fi

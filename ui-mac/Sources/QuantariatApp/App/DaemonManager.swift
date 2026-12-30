@@ -3,6 +3,7 @@ import Foundation
 public final class DaemonManager: @unchecked Sendable {
     private var managedProcess: Process?
     public private(set) var managedBinaryPath: String?
+    private var didStopLmStudio: Bool = false
 
     public init() {}
 
@@ -109,5 +110,83 @@ public final class DaemonManager: @unchecked Sendable {
         }
         managedProcess = nil
         managedBinaryPath = nil
+    }
+
+    public static func resolveLmsBinary() -> String? {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        let candidates = [
+            "\(home)/.lmstudio/bin/lms",
+            "/opt/homebrew/bin/lms",
+            "/usr/local/bin/lms"
+        ]
+        for path in candidates where fm.isExecutableFile(atPath: path) {
+            return path
+        }
+        return nil
+    }
+
+    public static func isLocalEndpoint(_ endpoint: String) -> Bool {
+        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed.contains("://") ? trimmed : "http://\(trimmed)"),
+              let host = url.host?.lowercased() else {
+            return false
+        }
+        return host == "127.0.0.1" || host == "localhost" || host == "::1"
+    }
+
+    /// Fast (<50ms) loopback TCP check to see whether a local LM Studio server is listening.
+    public func isLocalLmStudioRunning(endpoint: String = "http://127.0.0.1:1234") -> Bool {
+        guard Self.isLocalEndpoint(endpoint) else { return false }
+        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed.contains("://") ? trimmed : "http://\(trimmed)") else {
+            return false
+        }
+        let port = UInt16(url.port ?? 1234)
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+
+        var tv = timeval(tv_sec: 0, tv_usec: 250_000)
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+
+        let rc = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return rc == 0
+    }
+
+    /// Unloads any local LM Studio models from RAM and stops the local LM Studio server.
+    public func stopLocalLmStudio() {
+        guard !didStopLmStudio else { return }
+        didStopLmStudio = true
+        guard let lms = Self.resolveLmsBinary() else { return }
+        let runShort = { (args: [String]) in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: lms)
+            proc.arguments = args
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            do {
+                try proc.run()
+                let deadline = Date().addingTimeInterval(2.5)
+                while proc.isRunning && Date() < deadline {
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
+                if proc.isRunning { proc.terminate() }
+            } catch {
+                // Best-effort cleanup on app shutdown
+            }
+        }
+        runShort(["unload", "--all"])
+        runShort(["server", "stop"])
     }
 }

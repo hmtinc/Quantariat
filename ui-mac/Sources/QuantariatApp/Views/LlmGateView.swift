@@ -65,19 +65,44 @@ struct LlmGateView: View {
     @State private var claudeEnabled: Bool = false
     @State private var claudePath: String = "claude"
     @State private var selectedClaudeModels: Set<String> = ["sonnet"]
+    @State private var lmstudioEnabled: Bool = false
+    @State private var lmstudioEndpoint: String = "http://127.0.0.1:1234"
+    @State private var selectedLmStudioModels: Set<String> = []
     @State private var llmMode: String = "single"
     @State private var primaryProvider: String = "agy"
-    @State private var traderModel: String = "gemini-helium-medium"
+    @State private var traderModel: String = "agy:gemini-helium-medium"
     @State private var reducedLlmOffHours: Bool = false
     @State private var loadedOnce: Bool = false
 
-    private var activeModelOptions: [AgyModelOption] {
-        if agyEnabled {
-            return kAgyModelOptions.filter { selectedAgyModels.contains($0.id) }
-        } else if claudeEnabled {
-            return kClaudeModelOptions.filter { selectedClaudeModels.contains($0.id) }
+    /// All known LM Studio models: discovered models plus any previously selected IDs.
+    private var lmStudioDisplayModels: [LmStudioModelInfo] {
+        var result: [LmStudioModelInfo] = appState.lmStudioDiscovery?.models ?? []
+        let knownIds = Set(result.map(\.id))
+        for savedId in selectedLmStudioModels.sorted() where !knownIds.contains(savedId) {
+            result.append(LmStudioModelInfo(id: savedId, displayName: savedId, loaded: false, quantization: ""))
         }
-        return []
+        return result
+    }
+
+    /// Unified pool of all enabled models across Antigravity, Claude Code, and LM Studio.
+    private var activeModelOptions: [AgyModelOption] {
+        var list: [AgyModelOption] = []
+        if agyEnabled {
+            for opt in kAgyModelOptions where selectedAgyModels.contains(opt.id) {
+                list.append(.init(id: "agy:\(opt.id)", label: "Antigravity — \(opt.label)"))
+            }
+        }
+        if claudeEnabled {
+            for opt in kClaudeModelOptions where selectedClaudeModels.contains(opt.id) {
+                list.append(.init(id: "claude:\(opt.id)", label: "Claude — \(opt.label)"))
+            }
+        }
+        if lmstudioEnabled {
+            for m in lmStudioDisplayModels where selectedLmStudioModels.contains(m.id) {
+                list.append(.init(id: "lmstudio:\(m.id)", label: "LM Studio — \(m.displayName)"))
+            }
+        }
+        return list
     }
 
     var body: some View {
@@ -86,7 +111,7 @@ struct LlmGateView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("LLM Gate")
                         .font(.largeTitle.bold())
-                    Text("Uses local CLI agents (Google Antigravity `agy` and Claude Code `claude`). Toggle one or more models for Single, Consensus, or Critic evaluation.")
+                    Text("Mix and match models across Antigravity CLI (`agy`), Claude Code CLI (`claude`), and local LM Studio. All enabled models join one shared pool for Single, Consensus, or Critic evaluation.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -100,9 +125,9 @@ struct LlmGateView: View {
                         .foregroundStyle(.yellow)
                         .padding(.top, 1)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Uses Personal AI Quota")
+                        Text("Cloud Quota vs. Local Models")
                             .font(.subheadline.bold())
-                        Text("Enabling the LLM Gate will use your personal quota on your AI service plan. Tiered checks (R algorithms) run locally at zero cost; the LLM Gate calls remote models (for now).")
+                        Text("Enabling Antigravity (`agy`) or Claude Code (`claude`) uses your personal quota on those AI plans. Tiered R algorithms and local LM Studio models run completely locally at zero cloud quota cost.")
                             .font(.caption)
                             .foregroundStyle(.primary.opacity(0.88))
                     }
@@ -133,7 +158,7 @@ struct LlmGateView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Trader Model")
+                            Text("Trader Model (\(activeModelOptions.count) total active)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Picker("Trader Model", selection: $traderModel) {
@@ -142,7 +167,7 @@ struct LlmGateView: View {
                                 }
                             }
                             .labelsHidden()
-                            .frame(width: 240)
+                            .frame(width: 300)
                             .disabled(activeModelOptions.isEmpty || llmMode == "consensus")
                             .help("Choose which enabled model acts as TRADER in Single / Critic modes")
                         }
@@ -183,15 +208,15 @@ struct LlmGateView: View {
                         .foregroundStyle(.blue)
                         .padding(.top, 1)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("How Decision Modes Work")
+                        Text("How Multi-Provider Decision Modes Work")
                             .font(.subheadline.bold())
-                        Text("**Single:** Only the first enabled model reviews the shortlist (1 call).")
+                        Text("**Single:** Only the selected TRADER model reviews the shortlist (1 call).")
                             .font(.caption)
                             .foregroundStyle(.primary.opacity(0.86))
-                        Text("**Consensus:** Every enabled model votes independently; a trade passes only if all approve.")
+                        Text("**Consensus:** Every enabled model across all active providers votes independently; a trade passes only if all approve.")
                             .font(.caption)
                             .foregroundStyle(.primary.opacity(0.86))
-                        Text("**Critic:** The first enabled model proposes trades, and **all remaining enabled models** act as skeptical critics — if any critic vetoes (or fails), the trade is blocked.")
+                        Text("**Critic:** The selected TRADER model proposes trades, and **all other enabled models across all active providers** act as skeptical critics — if any critic vetoes (or fails), the trade is blocked.")
                             .font(.caption)
                             .foregroundStyle(.primary.opacity(0.86))
                     }
@@ -221,16 +246,8 @@ struct LlmGateView: View {
                         Toggle("Enabled", isOn: Binding(
                             get: { agyEnabled },
                             set: { on in
-                                let wasOther = claudeEnabled
                                 agyEnabled = on
-                                if on {
-                                    claudeEnabled = false
-                                    primaryProvider = "agy"
-                                    ensureValidTraderModel()
-                                    if wasOther {
-                                        appState.feedbackMessage = "Only 1 CLI provider can be active at a time — switched to Antigravity (agy)."
-                                    }
-                                }
+                                ensureValidTraderModel()
                             }
                         ))
                         .toggleStyle(.switch)
@@ -260,7 +277,7 @@ struct LlmGateView: View {
                         }
 
                         ForEach(kAgyModelOptions) { option in
-                            let role = roleBadge(for: option.id)
+                            let role = roleBadge(for: "agy:\(option.id)")
                             Toggle(isOn: Binding(
                                 get: { selectedAgyModels.contains(option.id) },
                                 set: { enabled in
@@ -269,6 +286,7 @@ struct LlmGateView: View {
                                     } else {
                                         selectedAgyModels.remove(option.id)
                                     }
+                                    ensureValidTraderModel()
                                 }
                             )) {
                                 HStack(spacing: 8) {
@@ -314,16 +332,8 @@ struct LlmGateView: View {
                         Toggle("Enabled", isOn: Binding(
                             get: { claudeEnabled },
                             set: { on in
-                                let wasOther = agyEnabled
                                 claudeEnabled = on
-                                if on {
-                                    agyEnabled = false
-                                    primaryProvider = "claude"
-                                    ensureValidTraderModel()
-                                    if wasOther {
-                                        appState.feedbackMessage = "Only 1 CLI provider can be active at a time — switched to Claude Code (claude)."
-                                    }
-                                }
+                                ensureValidTraderModel()
                             }
                         ))
                         .toggleStyle(.switch)
@@ -353,7 +363,7 @@ struct LlmGateView: View {
                         }
 
                         ForEach(kClaudeModelOptions) { option in
-                            let role = roleBadge(for: option.id, options: kClaudeModelOptions, selected: selectedClaudeModels)
+                            let role = roleBadge(for: "claude:\(option.id)")
                             Toggle(isOn: Binding(
                                 get: { selectedClaudeModels.contains(option.id) },
                                 set: { enabled in
@@ -362,6 +372,7 @@ struct LlmGateView: View {
                                     } else {
                                         selectedClaudeModels.remove(option.id)
                                     }
+                                    ensureValidTraderModel()
                                 }
                             )) {
                                 HStack(spacing: 8) {
@@ -391,6 +402,178 @@ struct LlmGateView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
 
+                // Local LM Studio card
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 8) {
+                                Text("LM Studio (Local Server)")
+                                    .font(.headline)
+                                Text("LOCAL · ZERO QUOTA · AUTO-UNLOAD")
+                                    .font(.caption2.bold())
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.green.opacity(0.15), in: Capsule())
+                            }
+                            if let disc = appState.lmStudioDiscovery {
+                                if disc.serverReachable {
+                                    Text("Server online at \(disc.endpoint) · \(disc.models.count) LLM model(s)")
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.green)
+                                } else if !disc.models.isEmpty {
+                                    Text("Server offline — \(disc.models.count) downloaded model(s) found via lms CLI (start Local Server before running)")
+                                        .font(.caption)
+                                        .foregroundStyle(.orange)
+                                } else {
+                                    Text(disc.error.isEmpty ? "Server offline" : disc.error)
+                                        .font(.caption)
+                                        .foregroundStyle(.orange)
+                                }
+                            } else {
+                                Text("Click Scan Models to inspect your local LM Studio instance")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Toggle("Enabled", isOn: Binding(
+                            get: { lmstudioEnabled },
+                            set: { on in
+                                lmstudioEnabled = on
+                                if on && selectedLmStudioModels.isEmpty,
+                                   let first = lmStudioDisplayModels.first {
+                                    selectedLmStudioModels.insert(first.id)
+                                }
+                                ensureValidTraderModel()
+                            }
+                        ))
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                    }
+
+                    HStack(spacing: 10) {
+                        Text("Server URL")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 90, alignment: .leading)
+                        TextField("http://127.0.0.1:1234", text: $lmstudioEndpoint)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(.body, design: .monospaced))
+                        if appState.lmStudioDiscovery?.serverReachable == true {
+                            Button {
+                                appState.stopLmStudioServer(endpoint: lmstudioEndpoint)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    if appState.isTogglingLmStudioServer {
+                                        ProgressView().controlSize(.small)
+                                    }
+                                    Text(appState.isTogglingLmStudioServer ? "Stopping…" : "Stop Server")
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(appState.isTogglingLmStudioServer)
+                        } else {
+                            Button {
+                                appState.startLmStudioServer(endpoint: lmstudioEndpoint)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    if appState.isTogglingLmStudioServer {
+                                        ProgressView().controlSize(.small)
+                                    }
+                                    Text(appState.isTogglingLmStudioServer ? "Starting…" : "Start Server")
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(appState.isTogglingLmStudioServer)
+                        }
+                        Button {
+                            appState.scanLmStudioModels(endpoint: lmstudioEndpoint)
+                        } label: {
+                            HStack(spacing: 5) {
+                                if appState.isScanningLmStudio {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                }
+                                Text(appState.isScanningLmStudio ? "Scanning…" : "Scan Models")
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(appState.isScanningLmStudio || appState.isTogglingLmStudioServer)
+                    }
+
+                    Divider()
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Local Models")
+                                .font(.subheadline.bold())
+                            Spacer()
+                            Text("\(selectedLmStudioModels.count) selected")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+
+                        if lmStudioDisplayModels.isEmpty {
+                            Text("No local LLM models detected yet. Download an LLM in LM Studio and click Scan Models.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.vertical, 4)
+                        } else {
+                            ForEach(lmStudioDisplayModels) { model in
+                                let role = roleBadge(for: "lmstudio:\(model.id)")
+                                Toggle(isOn: Binding(
+                                    get: { selectedLmStudioModels.contains(model.id) },
+                                    set: { enabled in
+                                        if enabled {
+                                            selectedLmStudioModels.insert(model.id)
+                                        } else {
+                                            selectedLmStudioModels.remove(model.id)
+                                        }
+                                        ensureValidTraderModel()
+                                    }
+                                )) {
+                                    HStack(spacing: 8) {
+                                        Text(model.displayName)
+                                            .font(.body)
+                                        if let role {
+                                            Text(role.text)
+                                                .font(.caption2.bold())
+                                                .foregroundStyle(role.color)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2)
+                                                .background(role.color.opacity(0.15), in: Capsule())
+                                        }
+                                        if model.loaded {
+                                            Text("LOADED")
+                                                .font(.caption2.bold())
+                                                .foregroundStyle(.teal)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.teal.opacity(0.14), in: Capsule())
+                                        }
+                                        if !model.quantization.isEmpty {
+                                            Text(model.quantization)
+                                                .font(.caption2.monospaced())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        Text(model.id)
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .toggleStyle(.switch)
+                                .disabled(!lmstudioEnabled)
+                            }
+                        }
+                    }
+                    .opacity(lmstudioEnabled ? 1.0 : 0.5)
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+
                 HStack {
                     Button("Save Settings") {
                         let orderedModels = kAgyModelOptions
@@ -399,6 +582,18 @@ struct LlmGateView: View {
                         let orderedClaudeModels = kClaudeModelOptions
                             .map(\.id)
                             .filter { selectedClaudeModels.contains($0) }
+                        let orderedLmModels = lmStudioDisplayModels
+                            .map(\.id)
+                            .filter { selectedLmStudioModels.contains($0) }
+                        let inferredPrimary: String = {
+                            if traderModel.hasPrefix("agy:") && agyEnabled { return "agy" }
+                            if traderModel.hasPrefix("claude:") && claudeEnabled { return "claude" }
+                            if traderModel.hasPrefix("lmstudio:") && lmstudioEnabled { return "lmstudio" }
+                            if agyEnabled { return "agy" }
+                            if claudeEnabled { return "claude" }
+                            if lmstudioEnabled { return "lmstudio" }
+                            return primaryProvider
+                        }()
                         appState.saveLlmConfig(
                             agyEnabled: agyEnabled,
                             agyPath: agyPath,
@@ -406,8 +601,11 @@ struct LlmGateView: View {
                             claudeEnabled: claudeEnabled,
                             claudePath: claudePath,
                             claudeModels: orderedClaudeModels,
+                            lmstudioEnabled: lmstudioEnabled,
+                            lmstudioEndpoint: lmstudioEndpoint,
+                            lmstudioModels: orderedLmModels,
                             llmMode: llmMode,
-                            primaryProvider: agyEnabled ? "agy" : "claude",
+                            primaryProvider: inferredPrimary,
                             traderModel: traderModel,
                             reducedLlmOffHours: reducedLlmOffHours
                         )
@@ -422,6 +620,7 @@ struct LlmGateView: View {
                     Button("Reload from Daemon") {
                         appState.refreshAll()
                         syncFromState()
+                        appState.scanLmStudioModels(endpoint: lmstudioEndpoint)
                     }
                     .buttonStyle(.bordered)
                 }
@@ -434,26 +633,27 @@ struct LlmGateView: View {
                 syncFromState()
                 loadedOnce = true
             }
+            appState.scanLmStudioModels(endpoint: lmstudioEndpoint)
         }
         .onChange(of: appState.llmConfig) { _, _ in
             syncFromState()
         }
+        .onChange(of: appState.lmStudioDiscovery) { _, _ in
+            ensureValidTraderModel()
+        }
     }
 
-    private func roleBadge(for modelId: String,
-                           options: [AgyModelOption] = kAgyModelOptions,
-                           selected: Set<String>? = nil) -> (text: String, color: Color)? {
-        let activeSet = selected ?? selectedAgyModels
-        let ordered = options.map(\.id).filter { activeSet.contains($0) }
-        guard ordered.contains(modelId) else { return nil }
+    private func roleBadge(for qualifiedModelId: String) -> (text: String, color: Color)? {
+        let ordered = activeModelOptions.map(\.id)
+        guard ordered.contains(qualifiedModelId) else { return nil }
         let effectiveTrader = ordered.contains(traderModel) ? traderModel : ordered.first
         switch llmMode {
         case "single":
-            return modelId == effectiveTrader ? ("TRADER", .green) : ("UNUSED", .secondary)
+            return qualifiedModelId == effectiveTrader ? ("TRADER", .green) : ("UNUSED", .secondary)
         case "consensus":
             return ("VOTER", .blue)
         case "critic":
-            return modelId == effectiveTrader ? ("TRADER", .green) : ("CRITIC", .orange)
+            return qualifiedModelId == effectiveTrader ? ("TRADER", .green) : ("CRITIC", .orange)
         default:
             return nil
         }
@@ -461,7 +661,13 @@ struct LlmGateView: View {
 
     private func ensureValidTraderModel() {
         let valid = activeModelOptions.map(\.id)
-        if !valid.contains(traderModel), let first = valid.first {
+        if valid.contains(traderModel) { return }
+        // Support migrating legacy unqualified model IDs (e.g. "gemini-helium-medium" -> "agy:gemini-helium-medium")
+        if let match = valid.first(where: { $0.hasSuffix(":\(traderModel)") }) {
+            traderModel = match
+            return
+        }
+        if let first = valid.first {
             traderModel = first
         }
     }
@@ -482,6 +688,11 @@ struct LlmGateView: View {
         } else {
             selectedClaudeModels = ["sonnet"]
         }
+        lmstudioEnabled = cfg.lmstudioEnabled ?? false
+        if let ep = cfg.lmstudioEndpoint, !ep.isEmpty {
+            lmstudioEndpoint = ep
+        }
+        selectedLmStudioModels = Set(cfg.lmstudioModels ?? [])
         llmMode = cfg.llmMode
         primaryProvider = cfg.primaryProvider
         if let tm = cfg.traderModel, !tm.isEmpty {

@@ -137,7 +137,7 @@ void testRiskGuardrailsSizingAndMaxHold() {
 
 void testSchedulerAndLocalApiServer() {
     quantariat::Scheduler sched;
-    sched.registerJob({"scan-t1", "scan", {"--tier=1"}, 300, true, 0});
+    sched.registerJob({"scan-t1", "scan", {"--tier=1"}, 300, true, 0, ""});
     auto due0 = sched.dueJobs(1000);
     CHECK(due0.size() == 1);
     sched.markRun("scan-t1", 1000);
@@ -202,6 +202,55 @@ void testSchedulerAndLocalApiServer() {
     // Reject unknown secret key
     auto badSec = api.handleRequest("POST", "/secrets", "{\"key\":\"BAD_KEY\",\"value\":\"x\"}");
     CHECK(badSec.statusCode == 400);
+
+    // Daily ET scheduler test (16:30 EST)
+    // 2026-12-28 15:30 UTC == 10:30 EST (not due)
+    // 2026-12-28 21:35 UTC == 16:35 EST (due)
+    // 2026-12-28 23:00 UTC == 18:00 EST (already ran today -> not due)
+    // 2026-12-29 21:30 UTC == 16:30 EST next day (due again)
+    auto makeUtc = [](int y, int mo, int d, int h, int mi) -> int64_t {
+        std::tm tm{};
+        tm.tm_year = y - 1900; tm.tm_mon = mo - 1; tm.tm_mday = d;
+        tm.tm_hour = h; tm.tm_min = mi;
+        return static_cast<int64_t>(timegm(&tm));
+    };
+    quantariat::Scheduler dailySched;
+    dailySched.registerJob({"scan-tier3", "scan", {"--tier=3"}, 86400, true, 0, "16:30"});
+    CHECK(dailySched.dueJobs(makeUtc(2026, 12, 28, 15, 30)).empty());
+    CHECK(dailySched.dueJobs(makeUtc(2026, 12, 28, 21, 35)).size() == 1);
+    dailySched.markRun("scan-tier3", makeUtc(2026, 12, 28, 21, 35));
+    CHECK(dailySched.dueJobs(makeUtc(2026, 12, 28, 23, 0)).empty());
+    CHECK(dailySched.dueJobs(makeUtc(2026, 12, 29, 21, 30)).size() == 1);
+
+    // Active Operating Window checks (EST = UTC-5 in December)
+    // Mon 2026-12-28 09:55 UTC == 04:55 EST (before 05:00 -> false)
+    CHECK(!quantariat::Scheduler::isWithinActiveWindow(makeUtc(2026, 12, 28, 9, 55), "05:00", "19:00", true));
+    // Mon 2026-12-28 10:00 UTC == 05:00 EST (start inclusive -> true)
+    CHECK(quantariat::Scheduler::isWithinActiveWindow(makeUtc(2026, 12, 28, 10, 0), "05:00", "19:00", true));
+    // Mon 2026-12-28 23:59 UTC == 18:59 EST (inside -> true)
+    CHECK(quantariat::Scheduler::isWithinActiveWindow(makeUtc(2026, 12, 28, 23, 59), "05:00", "19:00", true));
+    // Tue 2026-12-29 00:00 UTC == Mon 19:00 EST (end exclusive -> false)
+    CHECK(!quantariat::Scheduler::isWithinActiveWindow(makeUtc(2026, 12, 29, 0, 0), "05:00", "19:00", true));
+    // Sat 2026-12-26 17:00 UTC == 12:00 EST (weekend)
+    CHECK(!quantariat::Scheduler::isWithinActiveWindow(makeUtc(2026, 12, 26, 17, 0), "05:00", "19:00", true));
+    CHECK(quantariat::Scheduler::isWithinActiveWindow(makeUtc(2026, 12, 26, 17, 0), "05:00", "19:00", false));
+
+    // /config/schedule GET & POST
+    auto schedPost = api.handleRequest(
+        "POST", "/config/schedule",
+        R"({"active_window_enabled":true,"active_window_start_et":"06:00","active_window_end_et":"18:30","active_window_weekdays_only":false,"tier1_enabled":true,"tier1_interval_sec":600,"tier3_am_enabled":true,"tier3_am_et":"08:15","tier3_mid_enabled":true,"tier3_mid_et":"13:15","llm_interval_sec":1800})");
+    CHECK(schedPost.statusCode == 200);
+    auto schedGet = api.handleRequest("GET", "/config/schedule", "");
+    CHECK(schedGet.statusCode == 200);
+    auto schedJson = quantariat::JsonValue::parse(schedGet.jsonBody);
+    CHECK(schedJson.at("active_window_start_et").asString() == "06:00");
+    CHECK(schedJson.at("active_window_end_et").asString() == "18:30");
+    CHECK(schedJson.at("active_window_weekdays_only").asBool() == false);
+    CHECK(schedJson.contains("in_active_window"));
+    CHECK(schedJson.at("tier1_interval_sec").asInt() == 600);
+    CHECK(schedJson.at("tier3_am_et").asString() == "08:15");
+    CHECK(schedJson.at("tier3_mid_et").asString() == "13:15");
+    CHECK(schedJson.at("llm_interval_sec").asInt() == 1800);
 
     std::filesystem::remove_all(dir, ec);
 }

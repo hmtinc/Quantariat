@@ -202,6 +202,9 @@ public struct LlmConfigSnapshot: Codable, Equatable, Sendable {
     public var claudeFound: Bool
     public var claudeResolvedPath: String
     public var claudeModels: [String]?
+    public var lmstudioEnabled: Bool?
+    public var lmstudioEndpoint: String?
+    public var lmstudioModels: [String]?
 
     enum CodingKeys: String, CodingKey {
         case llmMode = "llm_mode"
@@ -218,6 +221,9 @@ public struct LlmConfigSnapshot: Codable, Equatable, Sendable {
         case claudeFound = "claude_found"
         case claudeResolvedPath = "claude_resolved_path"
         case claudeModels = "claude_models"
+        case lmstudioEnabled = "lmstudio_enabled"
+        case lmstudioEndpoint = "lmstudio_endpoint"
+        case lmstudioModels = "lmstudio_models"
     }
 }
 
@@ -228,6 +234,9 @@ public struct LlmConfigUpdateRequest: Codable, Sendable {
     public let claudeEnabled: Bool
     public let claudePath: String
     public let claudeModels: [String]
+    public let lmstudioEnabled: Bool
+    public let lmstudioEndpoint: String
+    public let lmstudioModels: [String]
     public let llmMode: String
     public let primaryProvider: String
     public let traderModel: String
@@ -240,10 +249,39 @@ public struct LlmConfigUpdateRequest: Codable, Sendable {
         case claudeEnabled = "claude_enabled"
         case claudePath = "claude_path"
         case claudeModels = "claude_models"
+        case lmstudioEnabled = "lmstudio_enabled"
+        case lmstudioEndpoint = "lmstudio_endpoint"
+        case lmstudioModels = "lmstudio_models"
         case llmMode = "llm_mode"
         case primaryProvider = "primary_provider"
         case traderModel = "trader_model"
         case reducedLlmOffHours = "reduced_llm_off_hours"
+    }
+}
+
+public struct LmStudioModelInfo: Codable, Identifiable, Equatable, Sendable {
+    public let id: String
+    public let displayName: String
+    public let loaded: Bool
+    public let quantization: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, loaded, quantization
+        case displayName = "display_name"
+    }
+}
+
+public struct LmStudioModelsResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let endpoint: String
+    public let serverReachable: Bool
+    public let source: String
+    public let models: [LmStudioModelInfo]
+    public let error: String
+
+    enum CodingKeys: String, CodingKey {
+        case ok, endpoint, source, models, error
+        case serverReachable = "server_reachable"
     }
 }
 
@@ -423,5 +461,124 @@ public struct OptionsConfigSnapshot: Codable, Equatable, Sendable {
         case intervalSec = "interval_sec"
         case maxTickersPerRun = "max_tickers_per_run"
         case onlyDuringMarketHours = "only_during_market_hours"
+    }
+}
+
+public struct ScheduleConfigSnapshot: Codable, Equatable, Sendable {
+    public var activeWindowEnabled: Bool
+    public var activeWindowStartEt: String
+    public var activeWindowEndEt: String
+    public var activeWindowWeekdaysOnly: Bool
+    public var inActiveWindow: Bool?
+    public var tier1Enabled: Bool
+    public var tier1IntervalSec: Int
+    public var tier2Enabled: Bool
+    public var tier2IntervalSec: Int
+    public var tier3AmEnabled: Bool
+    public var tier3AmEt: String
+    public var tier3MidEnabled: Bool
+    public var tier3MidEt: String
+    public var newsScheduleEnabled: Bool
+    public var newsIntervalSec: Int
+    public var optionsEnabled: Bool
+    public var optionsIntervalSec: Int
+    public var llmScheduleEnabled: Bool
+    public var llmIntervalSec: Int
+    public var publishEnabled: Bool
+    public var publishIntervalSec: Int
+
+    public init(
+        activeWindowEnabled: Bool = true,
+        activeWindowStartEt: String = "05:00",
+        activeWindowEndEt: String = "19:00",
+        activeWindowWeekdaysOnly: Bool = true,
+        inActiveWindow: Bool? = nil,
+        tier1Enabled: Bool,
+        tier1IntervalSec: Int,
+        tier2Enabled: Bool,
+        tier2IntervalSec: Int,
+        tier3AmEnabled: Bool,
+        tier3AmEt: String,
+        tier3MidEnabled: Bool,
+        tier3MidEt: String,
+        newsScheduleEnabled: Bool,
+        newsIntervalSec: Int,
+        optionsEnabled: Bool,
+        optionsIntervalSec: Int,
+        llmScheduleEnabled: Bool,
+        llmIntervalSec: Int,
+        publishEnabled: Bool,
+        publishIntervalSec: Int
+    ) {
+        self.activeWindowEnabled = activeWindowEnabled
+        self.activeWindowStartEt = activeWindowStartEt
+        self.activeWindowEndEt = activeWindowEndEt
+        self.activeWindowWeekdaysOnly = activeWindowWeekdaysOnly
+        self.inActiveWindow = inActiveWindow
+        self.tier1Enabled = tier1Enabled
+        self.tier1IntervalSec = tier1IntervalSec
+        self.tier2Enabled = tier2Enabled
+        self.tier2IntervalSec = tier2IntervalSec
+        self.tier3AmEnabled = tier3AmEnabled
+        self.tier3AmEt = tier3AmEt
+        self.tier3MidEnabled = tier3MidEnabled
+        self.tier3MidEt = tier3MidEt
+        self.newsScheduleEnabled = newsScheduleEnabled
+        self.newsIntervalSec = newsIntervalSec
+        self.optionsEnabled = optionsEnabled
+        self.optionsIntervalSec = optionsIntervalSec
+        self.llmScheduleEnabled = llmScheduleEnabled
+        self.llmIntervalSec = llmIntervalSec
+        self.publishEnabled = publishEnabled
+        self.publishIntervalSec = publishIntervalSec
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case activeWindowEnabled = "active_window_enabled"
+        case activeWindowStartEt = "active_window_start_et"
+        case activeWindowEndEt = "active_window_end_et"
+        case activeWindowWeekdaysOnly = "active_window_weekdays_only"
+        case inActiveWindow = "in_active_window"
+        case tier1Enabled = "tier1_enabled"
+        case tier1IntervalSec = "tier1_interval_sec"
+        case tier2Enabled = "tier2_enabled"
+        case tier2IntervalSec = "tier2_interval_sec"
+        case tier3AmEnabled = "tier3_am_enabled"
+        case tier3AmEt = "tier3_am_et"
+        case tier3MidEnabled = "tier3_mid_enabled"
+        case tier3MidEt = "tier3_mid_et"
+        case newsScheduleEnabled = "news_schedule_enabled"
+        case newsIntervalSec = "news_interval_sec"
+        case optionsEnabled = "options_enabled"
+        case optionsIntervalSec = "options_interval_sec"
+        case llmScheduleEnabled = "llm_schedule_enabled"
+        case llmIntervalSec = "llm_interval_sec"
+        case publishEnabled = "publish_enabled"
+        case publishIntervalSec = "publish_interval_sec"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        activeWindowEnabled = try c.decodeIfPresent(Bool.self, forKey: .activeWindowEnabled) ?? true
+        activeWindowStartEt = try c.decodeIfPresent(String.self, forKey: .activeWindowStartEt) ?? "05:00"
+        activeWindowEndEt = try c.decodeIfPresent(String.self, forKey: .activeWindowEndEt) ?? "19:00"
+        activeWindowWeekdaysOnly = try c.decodeIfPresent(Bool.self, forKey: .activeWindowWeekdaysOnly) ?? true
+        inActiveWindow = try c.decodeIfPresent(Bool.self, forKey: .inActiveWindow)
+        tier1Enabled = try c.decodeIfPresent(Bool.self, forKey: .tier1Enabled) ?? true
+        tier1IntervalSec = try c.decodeIfPresent(Int.self, forKey: .tier1IntervalSec) ?? 300
+        tier2Enabled = try c.decodeIfPresent(Bool.self, forKey: .tier2Enabled) ?? true
+        tier2IntervalSec = try c.decodeIfPresent(Int.self, forKey: .tier2IntervalSec) ?? 3600
+        tier3AmEnabled = try c.decodeIfPresent(Bool.self, forKey: .tier3AmEnabled) ?? true
+        tier3AmEt = try c.decodeIfPresent(String.self, forKey: .tier3AmEt) ?? "08:30"
+        tier3MidEnabled = try c.decodeIfPresent(Bool.self, forKey: .tier3MidEnabled) ?? true
+        tier3MidEt = try c.decodeIfPresent(String.self, forKey: .tier3MidEt) ?? "13:00"
+        newsScheduleEnabled = try c.decodeIfPresent(Bool.self, forKey: .newsScheduleEnabled) ?? true
+        newsIntervalSec = try c.decodeIfPresent(Int.self, forKey: .newsIntervalSec) ?? 3600
+        optionsEnabled = try c.decodeIfPresent(Bool.self, forKey: .optionsEnabled) ?? true
+        optionsIntervalSec = try c.decodeIfPresent(Int.self, forKey: .optionsIntervalSec) ?? 1800
+        llmScheduleEnabled = try c.decodeIfPresent(Bool.self, forKey: .llmScheduleEnabled) ?? true
+        llmIntervalSec = try c.decodeIfPresent(Int.self, forKey: .llmIntervalSec) ?? 3600
+        publishEnabled = try c.decodeIfPresent(Bool.self, forKey: .publishEnabled) ?? false
+        publishIntervalSec = try c.decodeIfPresent(Int.self, forKey: .publishIntervalSec) ?? 1200
     }
 }

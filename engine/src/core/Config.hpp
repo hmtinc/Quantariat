@@ -26,10 +26,24 @@ struct Config {
     int tier2Max = 500;
 
     // [schedule]
+    bool activeWindowEnabled = true;
+    std::string activeWindowStartEt = "05:00";
+    std::string activeWindowEndEt = "19:00";
+    bool activeWindowWeekdaysOnly = true;
+    bool tier1Enabled = true;
     int tier1IntervalSec = 300;
+    bool tier2Enabled = true;
     int tier2IntervalSec = 3600;
+    bool tier3AmEnabled = true;
+    std::string tier3AmEt = "08:30";
+    bool tier3MidEnabled = true;
+    std::string tier3MidEt = "13:00";
+    bool tier3Enabled = true;
     std::string tier3DailyEt = "16:30";
+    bool newsScheduleEnabled = true;
     int newsIntervalSec = 3600;
+    bool llmScheduleEnabled = true;
+    int llmIntervalSec = 3600;
     int publishIntervalSec = 1200;
     std::string brokerSyncDailyEt = "17:00";
 
@@ -60,8 +74,9 @@ struct Config {
     bool claudeEnabled = false;
     std::string claudePath = "claude";
     std::vector<std::string> claudeModels = {"sonnet"};
-    std::string ollamaEndpoint = "http://127.0.0.1:11434";
-    std::string ollamaModel = "llama3.1:8b";
+    bool lmstudioEnabled = false;
+    std::string lmstudioEndpoint = "http://127.0.0.1:1234";
+    std::vector<std::string> lmstudioModels;
 
     // [broker]
     std::string activeBrokerMode = "paper";  // "paper" | "ibkr" | "questrade"

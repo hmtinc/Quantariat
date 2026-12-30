@@ -17,6 +17,15 @@ struct QuantariatApp: App {
                     if !appState.isConnected {
                         appDelegate.promptToStartDaemonIfNeeded()
                     }
+                    // Wait briefly for daemon config to load, then check if local LM Studio should start.
+                    for _ in 0..<12 {
+                        if appState.llmConfig != nil { break }
+                        try? await Task.sleep(for: .milliseconds(250))
+                        if appState.llmConfig == nil && !appState.isRefreshing {
+                            appState.refreshAll()
+                        }
+                    }
+                    appDelegate.promptToStartLmStudioIfNeeded()
                 }
         }
         .defaultSize(width: 1120, height: 720)
@@ -31,6 +40,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var hideMenuItem: NSMenuItem?
     private weak var mainWindow: NSWindow?
     private var bypassConfirmOnce = false
+    private var didCheckLmStudioOnLaunch = false
+    private var didPromptLmStudioOnQuit = false
 
     func attach(appState: AppState) {
         self.appState = appState
@@ -250,6 +261,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
+    func promptToStartLmStudioIfNeeded() {
+        guard !didCheckLmStudioOnLaunch else { return }
+        let llmCfg = MainActor.assumeIsolated { appState?.llmConfig }
+        guard let cfg = llmCfg else { return }
+        didCheckLmStudioOnLaunch = true
+
+        guard cfg.lmstudioEnabled == true else { return }
+        let endpoint = (cfg.lmstudioEndpoint?.isEmpty == false ? cfg.lmstudioEndpoint! : "http://127.0.0.1:1234")
+        guard DaemonManager.isLocalEndpoint(endpoint) else { return }
+        guard !daemonManager.isLocalLmStudioRunning(endpoint: endpoint) else { return }
+
+        if CommandLine.arguments.contains("--auto-start-lmstudio") {
+            Task { @MainActor in
+                appState?.startLmStudioServer(endpoint: endpoint)
+            }
+            return
+        }
+
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "Start Local LM Studio Server?"
+        alert.informativeText = "LM Studio is enabled in LLM Gate settings, but the local server at \(endpoint) is not currently running. Would you like Quantariat to start it now?"
+        alert.addButton(withTitle: "Start LM Studio Server")
+        alert.addButton(withTitle: "Not Now")
+
+        if alert.runModal() == .alertFirstButtonReturn {
+            Task { @MainActor in
+                appState?.startLmStudioServer(endpoint: endpoint)
+            }
+        }
+    }
+
+    private func promptToStopLmStudioIfRunning() {
+        guard !didPromptLmStudioOnQuit else { return }
+        didPromptLmStudioOnQuit = true
+        let endpoint = MainActor.assumeIsolated {
+            appState?.llmConfig?.lmstudioEndpoint
+        } ?? "http://127.0.0.1:1234"
+        guard daemonManager.isLocalLmStudioRunning(endpoint: endpoint) else { return }
+
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "Stop Local LM Studio Server?"
+        alert.informativeText = "A local LM Studio server is currently running at \(endpoint). Would you like to unload local models from memory and stop LM Studio before quitting?"
+        alert.addButton(withTitle: "Unload & Stop LM Studio")
+        alert.addButton(withTitle: "Keep LM Studio Running")
+
+        if alert.runModal() == .alertFirstButtonReturn {
+            daemonManager.stopLocalLmStudio()
+        }
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if bypassConfirmOnce { return true }
         let alert = NSAlert()
@@ -268,6 +331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return false
         } else if choice == .alertSecondButtonReturn {
             bypassConfirmOnce = true
+            promptToStopLmStudioIfRunning()
             daemonManager.stopManagedDaemon()
             NSApplication.shared.terminate(nil)
             return true
@@ -277,6 +341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if bypassConfirmOnce {
+            promptToStopLmStudioIfRunning()
             daemonManager.stopManagedDaemon()
             return .terminateNow
         }
@@ -291,10 +356,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         if alert.runModal() == .alertFirstButtonReturn {
             bypassConfirmOnce = true
+            promptToStopLmStudioIfRunning()
             daemonManager.stopManagedDaemon()
             return .terminateNow
         }
         return .terminateCancel
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        daemonManager.stopManagedDaemon()
     }
 }
 
@@ -438,6 +508,7 @@ struct MainContentView: View {
                     case .llmGate: LlmGateView(appState: appState)
                     case .brokerRisk: BrokerRiskView(appState: appState)
                     case .publish: PublishView(appState: appState)
+                    case .schedule: ScheduleView(appState: appState)
                     case .logs: LogsView(appState: appState)
                     }
                 }
