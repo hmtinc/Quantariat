@@ -263,4 +263,146 @@ final class QuantariatAppTests: XCTestCase {
         XCTAssertTrue(DaemonManager.isLocalEndpoint("http://localhost:1234"))
         XCTAssertFalse(DaemonManager.isLocalEndpoint("http://192.168.1.50:1234"))
     }
+
+    func testDecodeBacktestLatestResponse() throws {
+        let json = """
+        {
+          "ok": true,
+          "has_report": true,
+          "pid": 4321,
+          "status": "ok",
+          "started_at": 1798500000,
+          "html_path": "/tmp/quantariat_backtest_20261229.html",
+          "json_path": "/tmp/quantariat_backtest_20261229.json",
+          "output_dir": "/tmp",
+          "html_exists": true,
+          "json_exists": true,
+          "meta": {
+            "from": "2025-12-29",
+            "to": "2026-12-28",
+            "fill_mode": "open",
+            "tie_break": "stop",
+            "whole_shares": false,
+            "slippage_bps": 15.0,
+            "small_cap_slippage_bps": 30.0,
+            "ticker_count": 1537,
+            "missing_bars_count": 12,
+            "used_fallback_fx": false,
+            "fx_usd_cad": 1.435,
+            "survivorship_bias_warning": "Active universe only"
+          },
+          "portfolio": {
+            "starting_equity_cad": 10000.0,
+            "ending_equity_cad": 11756.89,
+            "gross_profit_cad": 2629.65,
+            "total_slippage_fees_cad": 872.76,
+            "net_profit_cad": 1756.89,
+            "net_profit_usd_equiv": 1223.97,
+            "avg_weekly_profit_cad": 33.78,
+            "avg_monthly_profit_cad": 146.41,
+            "annualized_profit_cad": 1756.89,
+            "best_day_profit_cad": 240.10,
+            "worst_day_profit_cad": -180.50,
+            "best_trade_profit_cad": 310.00,
+            "worst_trade_profit_cad": -110.00,
+            "avg_trade_profit_cad": 6.25,
+            "avg_win_cad": 42.0,
+            "avg_loss_cad": -34.0,
+            "total_return": 0.1757,
+            "cagr": 0.1757,
+            "sharpe": 1.23,
+            "sortino": 1.75,
+            "calmar": 2.82,
+            "max_drawdown": 0.0571,
+            "max_drawdown_cad": 672.0,
+            "max_drawdown_duration_days": 64,
+            "trading_days": 252,
+            "trade_count": 281,
+            "winning_trades": 151,
+            "losing_trades": 130,
+            "win_rate": 0.5374,
+            "profit_factor": 1.36,
+            "avg_hold_days": 10.8,
+            "turnover": 51.5
+          },
+          "benchmark": {
+            "spy": {
+              "name": "SPY",
+              "starting_equity_cad": 10000.0,
+              "ending_equity_cad": 11276.18,
+              "net_profit_cad": 1276.18,
+              "total_return": 0.1276,
+              "cagr": 0.1276,
+              "sharpe": 0.92,
+              "max_drawdown": 0.1096,
+              "excess_profit_cad": 480.71,
+              "excess_return": 0.0481
+            },
+            "equal_weight": {
+              "name": "Equal-Weight",
+              "starting_equity_cad": 10000.0,
+              "ending_equity_cad": 10665.38,
+              "net_profit_cad": 665.38,
+              "total_return": 0.0665,
+              "cagr": 0.0665,
+              "sharpe": 0.55,
+              "max_drawdown": 0.12,
+              "excess_profit_cad": 1091.51,
+              "excess_return": 0.1092
+            }
+          },
+          "capital_scenarios": [
+            {"starting_cash_cad": 5000.0, "ending_equity_cad": 5878.45, "net_profit_cad": 878.45, "monthly_profit_cad": 73.20, "max_drawdown_cad": 336.0}
+          ],
+          "walk_forward": {
+            "fold_count": 4,
+            "stitched_oos": {
+              "starting_equity_cad": 10000.0,
+              "ending_equity_cad": 10937.02,
+              "gross_profit_cad": 1200.0,
+              "total_slippage_fees_cad": 262.98,
+              "net_profit_cad": 937.02,
+              "net_profit_usd_equiv": 652.97,
+              "avg_weekly_profit_cad": 28.0,
+              "avg_monthly_profit_cad": 117.0,
+              "annualized_profit_cad": 1400.0,
+              "best_day_profit_cad": 150.0,
+              "worst_day_profit_cad": -120.0,
+              "best_trade_profit_cad": 210.0,
+              "worst_trade_profit_cad": -90.0,
+              "avg_trade_profit_cad": 5.5,
+              "avg_win_cad": 35.0,
+              "avg_loss_cad": -28.0,
+              "total_return": 0.0937,
+              "cagr": 0.12,
+              "sharpe": 1.16,
+              "sortino": 1.60,
+              "calmar": 2.10,
+              "max_drawdown": 0.0543,
+              "max_drawdown_cad": 543.0,
+              "max_drawdown_duration_days": 30,
+              "trading_days": 160,
+              "trade_count": 170,
+              "winning_trades": 92,
+              "losing_trades": 78,
+              "win_rate": 0.5412,
+              "profit_factor": 1.32,
+              "avg_hold_days": 10.1,
+              "turnover": 32.0
+            }
+          }
+        }
+        """.data(using: .utf8)!
+
+        let decoded = try JSONDecoder().decode(BacktestLatestResponse.self, from: json)
+        XCTAssertTrue(decoded.ok)
+        XCTAssertTrue(decoded.hasReport)
+        XCTAssertEqual(decoded.status, "ok")
+        XCTAssertEqual(decoded.meta?.tickerCount, 1537)
+        XCTAssertEqual(decoded.portfolio?.netProfitCad ?? 0, 1756.89, accuracy: 1e-2)
+        XCTAssertEqual(decoded.benchmark?.spy.excessProfitCad ?? 0, 480.71, accuracy: 1e-2)
+        XCTAssertEqual(decoded.capitalScenarios?.count, 1)
+        XCTAssertEqual(decoded.walkForward?.foldCount, 4)
+        XCTAssertEqual(decoded.walkForward?.stitchedOos?.sharpe ?? 0, 1.16, accuracy: 1e-2)
+    }
 }

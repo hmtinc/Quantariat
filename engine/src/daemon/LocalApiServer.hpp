@@ -8,6 +8,7 @@
 #include <atomic>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace quantariat {
 
@@ -21,6 +22,11 @@ public:
     using RunJobFn = std::function<bool(const std::string& jobId)>;
     using KillJobFn = std::function<bool(int pid)>;
     using JobLogFn = std::function<std::string(int pid)>;
+    // Spawns `quantariat backtest <args...>` asynchronously via ProcessRunner + JobRepo.
+    // Returns spawned PID (>0) or -1 on error (setting errorOut).
+    using RunBacktestFn = std::function<int(const std::vector<std::string>& backtestArgs,
+                                            const std::string& summaryLabel,
+                                            std::string* errorOut)>;
 
     LocalApiServer(Config& cfg,
                    SqliteDatabase& db,
@@ -29,7 +35,8 @@ public:
                    std::atomic<bool>& paused,
                    RunJobFn runJob = nullptr,
                    KillJobFn killJob = nullptr,
-                   JobLogFn jobLog = nullptr);
+                   JobLogFn jobLog = nullptr,
+                   RunBacktestFn runBacktest = nullptr);
 
     // Pure request router — directly unit-testable without sockets.
     ApiResponse handleRequest(const std::string& method,
@@ -50,6 +57,7 @@ private:
     RunJobFn runJob_;
     KillJobFn killJob_;
     JobLogFn jobLog_;
+    RunBacktestFn runBacktest_;
 };
 
 }  // namespace quantariat

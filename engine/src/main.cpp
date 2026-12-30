@@ -99,9 +99,11 @@ CliArgs parseArgs(int argc, char* argv[]) {
         } else if (tok == "--rscript" && i + 1 < argc) {
             args.rscriptOverride = argv[++i];
         } else if (tok == "--tier" && i + 1 < argc) {
-            args.tier = std::stoi(argv[++i]);
+            std::string tv = argv[++i];
+            args.tier = (tv == "all" || tv == "ALL") ? 0 : std::stoi(tv);
         } else if (tok.rfind("--tier=", 0) == 0) {
-            args.tier = std::stoi(tok.substr(7));
+            std::string tv = tok.substr(7);
+            args.tier = (tv == "all" || tv == "ALL") ? 0 : std::stoi(tv);
         } else if (args.command.empty()) {
             args.command = tok;
         } else {
@@ -556,7 +558,45 @@ int runDaemon(quantariat::Config& cfg,
         return content;
     };
 
-    quantariat::LocalApiServer api(cfg, db, secrets, logger, paused, runJobFn, killJobFn, jobLogFn);
+    auto runBacktestFn = [&](const std::vector<std::string>& btArgs,
+                             const std::string& summaryLabel,
+                             std::string* errorOut) -> int {
+        for (const auto& ap : runner.listActive()) {
+            if (ap.jobId == "backtest") {
+                if (errorOut) *errorOut = "A backtest job is already running (PID " + std::to_string(ap.pid) + ")";
+                return -1;
+            }
+        }
+        std::vector<std::string> fullArgs = btArgs;
+        if (!cfg.loadedFrom.empty() && cfg.loadedFrom[0] != '<') {
+            fullArgs.push_back("--config");
+            fullArgs.push_back(cfg.loadedFrom);
+        }
+        fullArgs.push_back("--data-dir");
+        fullArgs.push_back(cfg.resolvedDataDir());
+
+        const int64_t startTs = quantariat::nowUnixSeconds();
+        const std::string jobLogPath =
+            (std::filesystem::path(cfg.logsDir()) / "jobs" /
+             ("backtest_" + std::to_string(startTs) + ".log")).string();
+        int pid = runner.spawnSelf("backtest", "backtest", fullArgs, jobLogPath);
+        if (pid <= 0) {
+            if (errorOut) *errorOut = "Failed to spawn quantariat backtest process";
+            return -1;
+        }
+        int64_t rowId = 0;
+        {
+            auto dbLock = db.lock();
+            rowId = jobRepo.startJob("backtest", pid, startTs, summaryLabel);
+        }
+        pidToJobRowId[pid] = rowId;
+        pidToTickersSummary[pid] = summaryLabel;
+        pidToLogPath[pid] = jobLogPath;
+        return pid;
+    };
+
+    quantariat::LocalApiServer api(cfg, db, secrets, logger, paused,
+                                   runJobFn, killJobFn, jobLogFn, runBacktestFn);
     const std::string sockPath = quantariat::LocalApiServer::defaultSocketPath(cfg);
 
     std::thread apiThread([&]() {
@@ -1129,11 +1169,22 @@ int runBacktestCommand(const quantariat::Config& cfg,
         }
     } else {
         quantariat::UniverseRepo uRepo(db);
-        auto tierEnum = (tier == 1) ? quantariat::TickerTier::Hot
-                        : (tier == 2) ? quantariat::TickerTier::Warm
-                                      : quantariat::TickerTier::Cold;
-        auto entries = uRepo.listByTier(tierEnum, 500);
-        if (entries.empty()) entries = uRepo.listAllActive();
+        std::vector<quantariat::UniverseEntry> entries;
+        if (tier == 0) {
+            entries = uRepo.listAllActive();
+            if (entries.empty()) {
+                std::string csvPath = quantariat::UniverseManager::resolvePresetCsvPath(cfg, "full");
+                if (!csvPath.empty()) {
+                    entries = quantariat::UniverseManager::loadFromCsvFile(csvPath, cfg.includeTsx);
+                }
+            }
+        } else {
+            auto tierEnum = (tier == 1) ? quantariat::TickerTier::Hot
+                            : (tier == 2) ? quantariat::TickerTier::Warm
+                                          : quantariat::TickerTier::Cold;
+            entries = uRepo.listByTier(tierEnum, 500);
+            if (entries.empty()) entries = uRepo.listAllActive();
+        }
         for (const auto& e : entries) {
             if (e.ticker != "MARKET") bt.tickers.push_back(e.ticker);
         }

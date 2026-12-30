@@ -503,6 +503,7 @@ struct MainContentView: View {
                     case .universe: UniverseView(appState: appState)
                     case .jobs: JobsView(appState: appState)
                     case .algos: AlgosView(appState: appState)
+                    case .backtest: BacktestView(appState: appState)
                     case .news: NewsView(appState: appState)
                     case .options: OptionsView(appState: appState)
                     case .llmGate: LlmGateView(appState: appState)

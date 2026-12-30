@@ -4,8 +4,18 @@
 #include "backtest/BacktestEngine.hpp"
 #include "backtest/BacktestMetrics.hpp"
 #include "backtest/BacktestReportWriter.hpp"
+#include "core/Config.hpp"
+#include "core/Json.hpp"
+#include "core/Logger.hpp"
+#include "core/SecretsStore.hpp"
+#include "daemon/LocalApiServer.hpp"
+#include "storage/Repositories.hpp"
+#include "storage/SqliteDatabase.hpp"
 
+#include <atomic>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <cstdlib>
 #include <iostream>
 #include <map>
@@ -246,6 +256,101 @@ void testRDriverParityAndZeroLookAhead() {
     std::cout << "[PASS] testRDriverParityAndZeroLookAhead\n";
 }
 
+void testBacktestLocalApiEndpoints() {
+    auto dir = std::filesystem::temp_directory_path() / "quantariat_test_bt_api";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    auto outDir = dir / "reports";
+
+    Config cfg;
+    cfg.dataDir = dir.string();
+    cfg.algosDir = QUANTARIAT_ALGOS_DIR;
+    SqliteDatabase db(cfg.databasePath());
+    db.initSchema(10000.0, "paper");
+    SecretsStore secrets("com.quantariat.testbtapi");
+    Logger logger(cfg.logsDir());
+    std::atomic<bool> paused{false};
+
+    std::vector<std::string> capturedArgs;
+    std::string capturedSummary;
+    LocalApiServer api(
+        cfg, db, secrets, logger, paused, nullptr, nullptr, nullptr,
+        [&](const std::vector<std::string>& args, const std::string& summary, std::string*) -> int {
+            capturedArgs = args;
+            capturedSummary = summary;
+            JobRepo jRepo(db);
+            int64_t rowId = jRepo.startJob("backtest", 7777, 1000, summary);
+            jRepo.finishJob(rowId, 1010, 0, "ok", "Completed backtest");
+            return 7777;
+        });
+
+    // Before any run: /backtest/latest returns has_report=false
+    auto emptyLatest = api.handleRequest("GET", "/backtest/latest", "");
+    CHECK(emptyLatest.statusCode == 200);
+    auto emptyJson = JsonValue::parse(emptyLatest.jsonBody);
+    CHECK(emptyJson.at("ok").asBool() == true);
+    CHECK(emptyJson.at("has_report").asBool() == false);
+
+    // POST /backtest/run spawns with --tier=all, --algos-dir, --out-html, --out-json
+    std::string reqBody =
+        "{\"from\":\"2025-12-29\",\"to\":\"2026-12-29\",\"universe\":\"all\","
+        "\"starting_cash\":10000,\"whole_shares\":true,\"fill_mode\":\"open\","
+        "\"slippage_bps\":15,\"backfill\":false,\"ablate\":true,\"walk_forward\":true,"
+        "\"output_dir\":\"" + JsonValue::escapeString(outDir.string()) + "\"}";
+    auto runResp = api.handleRequest("POST", "/backtest/run", reqBody);
+    CHECK(runResp.statusCode == 200);
+    auto runJson = JsonValue::parse(runResp.jsonBody);
+    CHECK(runJson.at("ok").asBool() == true);
+    CHECK(runJson.at("pid").asInt() == 7777);
+    const std::string htmlPath = runJson.at("html_path").asString();
+    const std::string jsonPath = runJson.at("json_path").asString();
+    CHECK(htmlPath.find(outDir.string()) == 0);
+    CHECK(jsonPath.find(outDir.string()) == 0);
+
+    auto hasArg = [&](const std::string& a) {
+        return std::find(capturedArgs.begin(), capturedArgs.end(), a) != capturedArgs.end();
+    };
+    CHECK(hasArg("--tier=all"));
+    CHECK(hasArg("--whole-shares"));
+    CHECK(hasArg("--ablate"));
+    CHECK(hasArg("--walk-forward"));
+    CHECK(hasArg("--algos-dir"));
+    CHECK(hasArg(QUANTARIAT_ALGOS_DIR));
+
+    // Write a synthetic BacktestReport JSON & HTML to verify /backtest/latest summary extraction
+    BacktestReport rep;
+    rep.fromDate = "2025-12-29";
+    rep.toDate = "2026-12-29";
+    rep.tickerCount = 42;
+    rep.primary.metrics.startingEquity = 10000.0;
+    rep.primary.metrics.endingEquity = 11756.89;
+    rep.primary.metrics.netProfitDollars = 1756.89;
+    rep.primary.metrics.totalReturn = 0.1757;
+    rep.primary.metrics.sharpe = 1.23;
+    rep.primary.metrics.endingFxUsdCad = 1.40;
+    rep.hasWalkForward = true;
+    rep.walkForwardOosMetrics.netProfitDollars = 937.02;
+    rep.walkForwardOosMetrics.sharpe = 1.16;
+    BacktestReportWriter::writeFile(jsonPath, BacktestReportWriter::toJson(rep));
+    BacktestReportWriter::writeFile(htmlPath, BacktestReportWriter::toHtml(rep));
+
+    auto latestResp = api.handleRequest("GET", "/backtest/latest", "");
+    CHECK(latestResp.statusCode == 200);
+    auto latestJson = JsonValue::parse(latestResp.jsonBody);
+    CHECK(latestJson.at("has_report").asBool() == true);
+    CHECK(latestJson.at("status").asString() == "ok");
+    CHECK(latestJson.at("html_exists").asBool() == true);
+    CHECK(latestJson.at("json_exists").asBool() == true);
+    CHECK(approx(latestJson.at("portfolio").at("net_profit_cad").asDouble(), 1756.89, 1e-2));
+    CHECK(approx(latestJson.at("walk_forward").at("stitched_oos").at("sharpe").asDouble(), 1.16, 1e-2));
+    // Heavy arrays omitted from lightweight socket summary
+    CHECK(!latestJson.contains("equity_curve"));
+    CHECK(!latestJson.contains("trades"));
+
+    std::filesystem::remove_all(dir, ec);
+    std::cout << "[PASS] testBacktestLocalApiEndpoints\n";
+}
+
 }  // namespace
 
 int main() {
@@ -253,6 +358,7 @@ int main() {
     testWholeSharesAndCapsAndFx();
     testMetricsAndSpearmanAndReport();
     testRDriverParityAndZeroLookAhead();
+    testBacktestLocalApiEndpoints();
     std::cout << "All backtest unit tests PASSED.\n";
     return 0;
 }

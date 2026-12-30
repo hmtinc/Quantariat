@@ -17,9 +17,12 @@
 #include <array>
 #include <cctype>
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <poll.h>
 #include <sstream>
 #include <sys/socket.h>
@@ -58,7 +61,8 @@ LocalApiServer::LocalApiServer(Config& cfg,
                                std::atomic<bool>& paused,
                                RunJobFn runJob,
                                KillJobFn killJob,
-                               JobLogFn jobLog)
+                               JobLogFn jobLog,
+                               RunBacktestFn runBacktest)
     : cfg_(cfg),
       db_(db),
       secrets_(secrets),
@@ -66,7 +70,8 @@ LocalApiServer::LocalApiServer(Config& cfg,
       paused_(paused),
       runJob_(std::move(runJob)),
       killJob_(std::move(killJob)),
-      jobLog_(std::move(jobLog)) {}
+      jobLog_(std::move(jobLog)),
+      runBacktest_(std::move(runBacktest)) {}
 
 std::string LocalApiServer::defaultSocketPath(const Config& cfg) {
     return (std::filesystem::path(cfg.resolvedDataDir()) / "quantariat.sock").string();
@@ -1289,6 +1294,270 @@ ApiResponse LocalApiServer::handleRequest(const std::string& method,
         std::ofstream out(logger_.logFilePath(), std::ios::trunc);
         out.close();
         return {200, "{\"ok\":true}"};
+    }
+
+    if (method == "POST" && path == "/backtest/run") {
+        if (!runBacktest_) {
+            return {500, "{\"ok\":false,\"error\":\"Backtest runner not attached\"}"};
+        }
+        try {
+            JsonValue req = body.empty() ? JsonValue(JsonValue::Object{}) : JsonValue::parse(body);
+            auto trimStr = [](std::string s) {
+                size_t a = s.find_first_not_of(" \t\r\n");
+                if (a == std::string::npos) return std::string();
+                size_t b = s.find_last_not_of(" \t\r\n");
+                return s.substr(a, b - a + 1);
+            };
+            auto expandHome = [](std::string p) {
+                if (!p.empty() && p[0] == '~') {
+                    if (const char* home = std::getenv("HOME")) {
+                        if (p.size() == 1) return std::string(home);
+                        if (p[1] == '/') return std::string(home) + p.substr(1);
+                    }
+                }
+                return p;
+            };
+
+            const std::string fromDate = req.contains("from") && req.at("from").isString()
+                                             ? trimStr(req.at("from").asString())
+                                             : "";
+            const std::string toDate = req.contains("to") && req.at("to").isString()
+                                           ? trimStr(req.at("to").asString())
+                                           : "";
+            std::string universe = req.contains("universe") && req.at("universe").isString()
+                                       ? trimStr(req.at("universe").asString())
+                                       : "all";
+            if (universe != "all" && universe != "tier1" && universe != "tier2" && universe != "custom") {
+                return {400, "{\"ok\":false,\"error\":\"universe must be one of: all, tier1, tier2, custom\"}"};
+            }
+            const std::string tickers = req.contains("tickers") && req.at("tickers").isString()
+                                            ? trimStr(req.at("tickers").asString())
+                                            : "";
+            if (universe == "custom" && tickers.empty()) {
+                return {400, "{\"ok\":false,\"error\":\"Custom universe requires a comma-separated tickers list\"}"};
+            }
+
+            const double startingCash = std::clamp(
+                req.contains("starting_cash") ? req.at("starting_cash").asDouble(10000.0) : 10000.0,
+                100.0, 1e9);
+            const bool wholeShares = req.contains("whole_shares") && req.at("whole_shares").asBool(false);
+            std::string fillMode = req.contains("fill_mode") && req.at("fill_mode").isString()
+                                       ? trimStr(req.at("fill_mode").asString())
+                                       : "open";
+            if (fillMode != "open" && fillMode != "close") fillMode = "open";
+            const double slippageBps = std::clamp(
+                req.contains("slippage_bps") ? req.at("slippage_bps").asDouble(cfg_.paperSlippageBps)
+                                             : cfg_.paperSlippageBps,
+                0.0, 500.0);
+            const bool backfill = req.contains("backfill") && req.at("backfill").asBool(false);
+            const bool ablate = req.contains("ablate") ? req.at("ablate").asBool(true) : true;
+            const bool walkForward = req.contains("walk_forward") ? req.at("walk_forward").asBool(true) : true;
+
+            std::string outDirRaw = req.contains("output_dir") && req.at("output_dir").isString()
+                                        ? trimStr(req.at("output_dir").asString())
+                                        : "";
+            std::filesystem::path outDir = outDirRaw.empty()
+                                               ? (std::filesystem::path(cfg_.resolvedDataDir()) / "backtest_reports")
+                                               : std::filesystem::path(expandHome(outDirRaw));
+            std::error_code ec;
+            std::filesystem::create_directories(outDir, ec);
+            if (ec || !std::filesystem::is_directory(outDir)) {
+                return {400, "{\"ok\":false,\"error\":\"Invalid or unwritable output_dir: " +
+                                 JsonValue::escapeString(outDir.string()) + "\"}"};
+            }
+
+            const int64_t nowTs = nowUnixSeconds();
+            std::time_t tt = static_cast<std::time_t>(nowTs);
+            std::tm localTm{};
+            localtime_r(&tt, &localTm);
+            std::ostringstream stamp;
+            stamp << std::put_time(&localTm, "%Y%m%d-%H%M%S");
+            const std::string baseName = "quantariat_backtest_" + stamp.str();
+            const std::string htmlPath = (outDir / (baseName + ".html")).string();
+            const std::string jsonPath = (outDir / (baseName + ".json")).string();
+
+            std::ostringstream cashSs, slipSs;
+            cashSs << std::fixed << std::setprecision(2) << startingCash;
+            slipSs << std::fixed << std::setprecision(2) << slippageBps;
+
+            std::vector<std::string> btArgs;
+            if (!fromDate.empty()) {
+                btArgs.push_back("--from");
+                btArgs.push_back(fromDate);
+            }
+            if (!toDate.empty()) {
+                btArgs.push_back("--to");
+                btArgs.push_back(toDate);
+            }
+            if (universe == "custom") {
+                btArgs.push_back("--tickers");
+                btArgs.push_back(tickers);
+            } else if (universe == "tier1") {
+                btArgs.push_back("--tier=1");
+            } else if (universe == "tier2") {
+                btArgs.push_back("--tier=2");
+            } else {
+                btArgs.push_back("--tier=all");
+            }
+            btArgs.push_back("--starting-cash");
+            btArgs.push_back(cashSs.str());
+            btArgs.push_back("--fill-mode");
+            btArgs.push_back(fillMode);
+            btArgs.push_back("--slippage-bps");
+            btArgs.push_back(slipSs.str());
+            if (wholeShares) btArgs.push_back("--whole-shares");
+            if (backfill) btArgs.push_back("--backfill");
+            if (ablate) btArgs.push_back("--ablate");
+            if (walkForward) btArgs.push_back("--walk-forward");
+            if (!cfg_.algosDir.empty()) {
+                btArgs.push_back("--algos-dir");
+                btArgs.push_back(cfg_.algosDir);
+            }
+            btArgs.push_back("--out-html");
+            btArgs.push_back(htmlPath);
+            btArgs.push_back("--out-json");
+            btArgs.push_back(jsonPath);
+
+            const std::string summaryLabel =
+                "Backtest (" + universe +
+                (fromDate.empty() ? "" : (" " + fromDate + "->" + (toDate.empty() ? "now" : toDate))) +
+                ", $" + cashSs.str() + " CAD)";
+
+            std::string spawnErr;
+            int pid = runBacktest_(btArgs, summaryLabel, &spawnErr);
+            if (pid <= 0) {
+                return {400, "{\"ok\":false,\"error\":\"" +
+                                 JsonValue::escapeString(spawnErr.empty() ? "Failed to spawn backtest process" : spawnErr) + "\"}"};
+            }
+
+            JsonValue params;
+            params["from"] = fromDate;
+            params["to"] = toDate;
+            params["universe"] = universe;
+            params["tickers"] = tickers;
+            params["starting_cash"] = startingCash;
+            params["whole_shares"] = wholeShares;
+            params["fill_mode"] = fillMode;
+            params["slippage_bps"] = slippageBps;
+            params["backfill"] = backfill;
+            params["ablate"] = ablate;
+            params["walk_forward"] = walkForward;
+
+            JsonValue metaFile;
+            metaFile["pid"] = pid;
+            metaFile["status"] = "running";
+            metaFile["started_at"] = nowTs;
+            metaFile["html_path"] = htmlPath;
+            metaFile["json_path"] = jsonPath;
+            metaFile["output_dir"] = outDir.string();
+            metaFile["params"] = std::move(params);
+
+            auto pointerPath = std::filesystem::path(cfg_.resolvedDataDir()) / "last_backtest.json";
+            std::filesystem::create_directories(pointerPath.parent_path(), ec);
+            std::ofstream ptrOut(pointerPath, std::ios::trunc);
+            if (ptrOut.is_open()) {
+                ptrOut << metaFile.dump(true) << "\n";
+            }
+
+            logger_.info("backtest", "Started backtest pid=" + std::to_string(pid) +
+                                     " universe=" + universe + " out=" + htmlPath);
+
+            JsonValue resp;
+            resp["ok"] = true;
+            resp["pid"] = pid;
+            resp["html_path"] = htmlPath;
+            resp["json_path"] = jsonPath;
+            resp["output_dir"] = outDir.string();
+            return {200, resp.dump(false)};
+        } catch (const std::exception& ex) {
+            return {400, std::string("{\"ok\":false,\"error\":\"") +
+                             JsonValue::escapeString(ex.what()) + "\"}"};
+        }
+    }
+
+    if (method == "GET" && path == "/backtest/latest") {
+        auto pointerPath = std::filesystem::path(cfg_.resolvedDataDir()) / "last_backtest.json";
+        if (!std::filesystem::exists(pointerPath)) {
+            JsonValue emptyOut;
+            emptyOut["ok"] = true;
+            emptyOut["has_report"] = false;
+            emptyOut["status"] = "none";
+            return {200, emptyOut.dump(false)};
+        }
+        try {
+            std::ifstream in(pointerPath);
+            std::ostringstream ss;
+            ss << in.rdbuf();
+            JsonValue ptr = JsonValue::parse(ss.str());
+
+            int pid = ptr.contains("pid") ? ptr.at("pid").asInt(0) : 0;
+            std::string status = ptr.contains("status") ? ptr.at("status").asString() : "unknown";
+            std::string htmlPath = ptr.contains("html_path") ? ptr.at("html_path").asString() : "";
+            std::string jsonPath = ptr.contains("json_path") ? ptr.at("json_path").asString() : "";
+            std::string outputDir = ptr.contains("output_dir") ? ptr.at("output_dir").asString() : "";
+            int64_t startedAt = ptr.contains("started_at") ? ptr.at("started_at").asInt64(0) : 0;
+
+            // Reconcile status with live JobRepo records so UI sees running -> ok / error / killed.
+            JobRepo jRepo(db_);
+            for (const auto& j : jRepo.listRecent(50)) {
+                if (j.jobName == "backtest" && (pid <= 0 || j.pid == pid)) {
+                    status = j.status;
+                    break;
+                }
+            }
+
+            const bool htmlExists = !htmlPath.empty() && std::filesystem::exists(htmlPath);
+            const bool jsonExists = !jsonPath.empty() && std::filesystem::exists(jsonPath);
+
+            JsonValue out;
+            out["ok"] = true;
+            out["pid"] = pid;
+            out["status"] = status;
+            out["started_at"] = startedAt;
+            out["html_path"] = htmlPath;
+            out["json_path"] = jsonPath;
+            out["output_dir"] = outputDir;
+            out["html_exists"] = htmlExists;
+            out["json_exists"] = jsonExists;
+            if (ptr.contains("params")) {
+                out["params"] = ptr.at("params");
+            }
+
+            bool parsedReport = false;
+            if (jsonExists) {
+                try {
+                    std::ifstream jf(jsonPath);
+                    std::ostringstream jss;
+                    jss << jf.rdbuf();
+                    JsonValue rep = JsonValue::parse(jss.str());
+                    if (rep.isObject()) {
+                        if (rep.contains("meta")) out["meta"] = rep.at("meta");
+                        if (rep.contains("portfolio")) out["portfolio"] = rep.at("portfolio");
+                        if (rep.contains("benchmark")) out["benchmark"] = rep.at("benchmark");
+                        if (rep.contains("capital_scenarios")) out["capital_scenarios"] = rep.at("capital_scenarios");
+                        if (rep.contains("per_algo_ic")) out["per_algo_ic"] = rep.at("per_algo_ic");
+                        if (rep.contains("ablation")) out["ablation"] = rep.at("ablation");
+                        if (rep.contains("walk_forward") && rep.at("walk_forward").isObject()) {
+                            JsonValue wfOut;
+                            const auto& wf = rep.at("walk_forward");
+                            if (wf.contains("stitched_oos")) wfOut["stitched_oos"] = wf.at("stitched_oos");
+                            if (wf.contains("folds") && wf.at("folds").isArray()) {
+                                wfOut["fold_count"] = static_cast<int64_t>(wf.at("folds").asArray().size());
+                            }
+                            out["walk_forward"] = std::move(wfOut);
+                        }
+                        parsedReport = true;
+                    }
+                } catch (...) {
+                    parsedReport = false;
+                }
+            }
+            out["has_report"] = parsedReport;
+            return {200, out.dump(false)};
+        } catch (const std::exception& ex) {
+            return {500, std::string("{\"ok\":false,\"error\":\"") +
+                             JsonValue::escapeString(ex.what()) + "\"}"};
+        }
     }
 
     if (method == "POST" && path == "/daemon/pause") {

@@ -582,3 +582,260 @@ public struct ScheduleConfigSnapshot: Codable, Equatable, Sendable {
         publishIntervalSec = try c.decodeIfPresent(Int.self, forKey: .publishIntervalSec) ?? 1200
     }
 }
+
+public struct BacktestRunRequest: Codable, Sendable {
+    public let from: String
+    public let to: String
+    public let universe: String
+    public let tickers: String
+    public let startingCash: Double
+    public let wholeShares: Bool
+    public let fillMode: String
+    public let slippageBps: Double
+    public let backfill: Bool
+    public let ablate: Bool
+    public let walkForward: Bool
+    public let outputDir: String
+
+    public init(
+        from: String,
+        to: String,
+        universe: String,
+        tickers: String,
+        startingCash: Double,
+        wholeShares: Bool,
+        fillMode: String,
+        slippageBps: Double,
+        backfill: Bool,
+        ablate: Bool,
+        walkForward: Bool,
+        outputDir: String
+    ) {
+        self.from = from
+        self.to = to
+        self.universe = universe
+        self.tickers = tickers
+        self.startingCash = startingCash
+        self.wholeShares = wholeShares
+        self.fillMode = fillMode
+        self.slippageBps = slippageBps
+        self.backfill = backfill
+        self.ablate = ablate
+        self.walkForward = walkForward
+        self.outputDir = outputDir
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case from, to, universe, tickers, backfill, ablate
+        case startingCash = "starting_cash"
+        case wholeShares = "whole_shares"
+        case fillMode = "fill_mode"
+        case slippageBps = "slippage_bps"
+        case walkForward = "walk_forward"
+        case outputDir = "output_dir"
+    }
+}
+
+public struct BacktestRunResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let pid: Int?
+    public let htmlPath: String?
+    public let jsonPath: String?
+    public let outputDir: String?
+    public let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, pid, error
+        case htmlPath = "html_path"
+        case jsonPath = "json_path"
+        case outputDir = "output_dir"
+    }
+}
+
+public struct BacktestMeta: Codable, Equatable, Sendable {
+    public let from: String
+    public let to: String
+    public let fillMode: String
+    public let tieBreak: String
+    public let wholeShares: Bool
+    public let slippageBps: Double
+    public let smallCapSlippageBps: Double
+    public let tickerCount: Int
+    public let missingBarsCount: Int
+    public let usedFallbackFx: Bool
+    public let fxUsdCad: Double
+    public let survivorshipBiasWarning: String?
+
+    enum CodingKeys: String, CodingKey {
+        case from, to
+        case fillMode = "fill_mode"
+        case tieBreak = "tie_break"
+        case wholeShares = "whole_shares"
+        case slippageBps = "slippage_bps"
+        case smallCapSlippageBps = "small_cap_slippage_bps"
+        case tickerCount = "ticker_count"
+        case missingBarsCount = "missing_bars_count"
+        case usedFallbackFx = "used_fallback_fx"
+        case fxUsdCad = "fx_usd_cad"
+        case survivorshipBiasWarning = "survivorship_bias_warning"
+    }
+}
+
+public struct BacktestPortfolioMetrics: Codable, Equatable, Sendable {
+    public let startingEquityCad: Double
+    public let endingEquityCad: Double
+    public let grossProfitCad: Double
+    public let totalSlippageFeesCad: Double
+    public let netProfitCad: Double
+    public let netProfitUsdEquiv: Double
+    public let avgWeeklyProfitCad: Double
+    public let avgMonthlyProfitCad: Double
+    public let annualizedProfitCad: Double
+    public let bestDayProfitCad: Double
+    public let worstDayProfitCad: Double
+    public let bestTradeProfitCad: Double
+    public let worstTradeProfitCad: Double
+    public let avgTradeProfitCad: Double
+    public let avgWinCad: Double
+    public let avgLossCad: Double
+    public let totalReturn: Double
+    public let cagr: Double
+    public let sharpe: Double
+    public let sortino: Double
+    public let calmar: Double
+    public let maxDrawdown: Double
+    public let maxDrawdownCad: Double
+    public let maxDrawdownDurationDays: Int
+    public let tradingDays: Int
+    public let tradeCount: Int
+    public let winningTrades: Int
+    public let losingTrades: Int
+    public let winRate: Double
+    public let profitFactor: Double
+    public let avgHoldDays: Double
+    public let turnover: Double
+
+    enum CodingKeys: String, CodingKey {
+        case cagr, sharpe, sortino, calmar, turnover
+        case startingEquityCad = "starting_equity_cad"
+        case endingEquityCad = "ending_equity_cad"
+        case grossProfitCad = "gross_profit_cad"
+        case totalSlippageFeesCad = "total_slippage_fees_cad"
+        case netProfitCad = "net_profit_cad"
+        case netProfitUsdEquiv = "net_profit_usd_equiv"
+        case avgWeeklyProfitCad = "avg_weekly_profit_cad"
+        case avgMonthlyProfitCad = "avg_monthly_profit_cad"
+        case annualizedProfitCad = "annualized_profit_cad"
+        case bestDayProfitCad = "best_day_profit_cad"
+        case worstDayProfitCad = "worst_day_profit_cad"
+        case bestTradeProfitCad = "best_trade_profit_cad"
+        case worstTradeProfitCad = "worst_trade_profit_cad"
+        case avgTradeProfitCad = "avg_trade_profit_cad"
+        case avgWinCad = "avg_win_cad"
+        case avgLossCad = "avg_loss_cad"
+        case totalReturn = "total_return"
+        case maxDrawdown = "max_drawdown"
+        case maxDrawdownCad = "max_drawdown_cad"
+        case maxDrawdownDurationDays = "max_drawdown_duration_days"
+        case tradingDays = "trading_days"
+        case tradeCount = "trade_count"
+        case winningTrades = "winning_trades"
+        case losingTrades = "losing_trades"
+        case winRate = "win_rate"
+        case profitFactor = "profit_factor"
+        case avgHoldDays = "avg_hold_days"
+    }
+}
+
+public struct BacktestBenchmarkItem: Codable, Equatable, Sendable {
+    public let name: String
+    public let startingEquityCad: Double
+    public let endingEquityCad: Double
+    public let netProfitCad: Double
+    public let totalReturn: Double
+    public let cagr: Double
+    public let sharpe: Double
+    public let maxDrawdown: Double
+    public let excessProfitCad: Double
+    public let excessReturn: Double
+
+    enum CodingKeys: String, CodingKey {
+        case name, cagr, sharpe
+        case startingEquityCad = "starting_equity_cad"
+        case endingEquityCad = "ending_equity_cad"
+        case netProfitCad = "net_profit_cad"
+        case totalReturn = "total_return"
+        case maxDrawdown = "max_drawdown"
+        case excessProfitCad = "excess_profit_cad"
+        case excessReturn = "excess_return"
+    }
+}
+
+public struct BacktestBenchmarks: Codable, Equatable, Sendable {
+    public let spy: BacktestBenchmarkItem
+    public let equalWeight: BacktestBenchmarkItem
+
+    enum CodingKeys: String, CodingKey {
+        case spy
+        case equalWeight = "equal_weight"
+    }
+}
+
+public struct BacktestCapitalScenario: Codable, Identifiable, Equatable, Sendable {
+    public var id: Double { startingCashCad }
+    public let startingCashCad: Double
+    public let endingEquityCad: Double
+    public let netProfitCad: Double
+    public let monthlyProfitCad: Double
+    public let maxDrawdownCad: Double
+
+    enum CodingKeys: String, CodingKey {
+        case startingCashCad = "starting_cash_cad"
+        case endingEquityCad = "ending_equity_cad"
+        case netProfitCad = "net_profit_cad"
+        case monthlyProfitCad = "monthly_profit_cad"
+        case maxDrawdownCad = "max_drawdown_cad"
+    }
+}
+
+public struct BacktestWalkForwardSummary: Codable, Equatable, Sendable {
+    public let foldCount: Int?
+    public let stitchedOos: BacktestPortfolioMetrics?
+
+    enum CodingKeys: String, CodingKey {
+        case foldCount = "fold_count"
+        case stitchedOos = "stitched_oos"
+    }
+}
+
+public struct BacktestLatestResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let hasReport: Bool
+    public let pid: Int?
+    public let status: String
+    public let startedAt: Int64?
+    public let htmlPath: String?
+    public let jsonPath: String?
+    public let outputDir: String?
+    public let htmlExists: Bool?
+    public let jsonExists: Bool?
+    public let meta: BacktestMeta?
+    public let portfolio: BacktestPortfolioMetrics?
+    public let benchmark: BacktestBenchmarks?
+    public let capitalScenarios: [BacktestCapitalScenario]?
+    public let walkForward: BacktestWalkForwardSummary?
+    public let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, pid, status, meta, portfolio, benchmark, error
+        case hasReport = "has_report"
+        case startedAt = "started_at"
+        case htmlPath = "html_path"
+        case jsonPath = "json_path"
+        case outputDir = "output_dir"
+        case htmlExists = "html_exists"
+        case jsonExists = "json_exists"
+        case capitalScenarios = "capital_scenarios"
+        case walkForward = "walk_forward"
+    }
+}

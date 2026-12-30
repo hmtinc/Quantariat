@@ -14,7 +14,7 @@ public enum SidebarSection: String, CaseIterable, Identifiable {
         switch self {
         case .dashboard: return [.overview, .jobs]
         case .marketData: return [.universe, .news, .options]
-        case .strategy: return [.algos, .llmGate]
+        case .strategy: return [.algos, .backtest, .llmGate]
         case .execution: return [.brokerRisk, .publish]
         case .system: return [.schedule, .logs]
         }
@@ -28,6 +28,7 @@ public enum SidebarTab: String, CaseIterable, Identifiable {
     case news = "News"
     case options = "Options"
     case algos = "Algorithms (R)"
+    case backtest = "Backtest"
     case llmGate = "LLM Gate"
     case brokerRisk = "Broker & Risk"
     case publish = "Publish"
@@ -44,6 +45,7 @@ public enum SidebarTab: String, CaseIterable, Identifiable {
         case .news: return "newspaper"
         case .options: return "chart.bar.xaxis"
         case .algos: return "function"
+        case .backtest: return "chart.xyaxis.line"
         case .llmGate: return "terminal.fill"
         case .brokerRisk: return "shield.checkered"
         case .publish: return "globe"
@@ -76,6 +78,8 @@ public final class AppState {
     public var optionsConfig: OptionsConfigSnapshot?
     public var optionsSnapshots: [OptionsSnapshotItem] = []
     public var scheduleConfig: ScheduleConfigSnapshot?
+    public var latestBacktest: BacktestLatestResponse?
+    public var isStartingBacktest: Bool = false
     public var secretsStatus: SecretsStatusResponse?
     public var logs: [String] = []
     public var feedbackMessage: String?
@@ -390,6 +394,50 @@ public final class AppState {
                     guard let self else { return }
                     self.isTogglingLmStudioServer = false
                     self.lastError = "Failed to stop LM Studio server: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    public func refreshLatestBacktest() {
+        let c = client
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let res = try? c.fetchLatestBacktest()
+            await MainActor.run {
+                guard let self else { return }
+                if let res {
+                    self.latestBacktest = res
+                }
+            }
+        }
+    }
+
+    public func runBacktest(_ req: BacktestRunRequest) {
+        guard !isStartingBacktest else { return }
+        isStartingBacktest = true
+        let c = client
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let res = try c.runBacktest(req)
+                let latest = try? c.fetchLatestBacktest()
+                let jb = try? c.fetchJobs()
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isStartingBacktest = false
+                    if let jb { self.jobs = jb }
+                    if let latest { self.latestBacktest = latest }
+                    if res.ok, let pid = res.pid {
+                        self.feedbackMessage = "Started backtest (PID \(pid))"
+                        self.lastError = nil
+                    } else {
+                        self.lastError = res.error ?? "Failed to start backtest"
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isStartingBacktest = false
+                    self.lastError = "Backtest launch failed: \(error.localizedDescription)"
                 }
             }
         }

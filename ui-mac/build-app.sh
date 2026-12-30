@@ -12,13 +12,18 @@ RUNTIME_DIR="$RES_DIR/runtime"
 ICON_SRC="$SCRIPT_DIR/Sources/QuantariatApp/Resources/quantariat-icon-1024.png"
 ICONSET_DIR="$SCRIPT_DIR/build/AppIcon.iconset"
 
-# Pick latest local engine build (prefer debug for fast dev iterations, fallback release)
+# Pick newest compiled local engine binary across debug, default build/, and release
 ENGINE_BIN=""
-if [ -x "$CODE_ROOT/engine/build/debug/quantariat" ]; then
-    ENGINE_BIN="$CODE_ROOT/engine/build/debug/quantariat"
-elif [ -x "$CODE_ROOT/engine/build/release/quantariat" ]; then
-    ENGINE_BIN="$CODE_ROOT/engine/build/release/quantariat"
-fi
+for cand in \
+    "$CODE_ROOT/engine/build/debug/quantariat" \
+    "$CODE_ROOT/engine/build/quantariat" \
+    "$CODE_ROOT/engine/build/release/quantariat"; do
+    if [ -x "$cand" ]; then
+        if [ -z "$ENGINE_BIN" ] || [ "$cand" -nt "$ENGINE_BIN" ]; then
+            ENGINE_BIN="$cand"
+        fi
+    fi
+done
 
 echo "Building QuantariatApp (release)..."
 cd "$SCRIPT_DIR"

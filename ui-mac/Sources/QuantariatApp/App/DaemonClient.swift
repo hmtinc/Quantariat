@@ -231,6 +231,15 @@ public struct DaemonClient: Sendable {
         return try post("/llm/lmstudio/server/stop", payload: body)
     }
 
+    public func runBacktest(_ req: BacktestRunRequest) throws -> BacktestRunResponse {
+        let body = try JSONEncoder().encode(req)
+        return try post("/backtest/run", payload: body)
+    }
+
+    public func fetchLatestBacktest() throws -> BacktestLatestResponse {
+        try get("/backtest/latest")
+    }
+
     public func saveRiskConfig(_ req: RiskConfigSnapshot) throws -> RiskConfigSnapshot {
         let body = try JSONEncoder().encode(req)
         return try post("/config/risk", payload: body)
